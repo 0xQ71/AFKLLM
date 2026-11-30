@@ -1,6 +1,6 @@
 {
   "name": "afkllm",
-  "version": "0.5.4-20261127",
+  "version": "0.5.5-20261130",
   "description": "Local AI code editor powered by llama.cpp",
   "main": "./out/main/index.js",
   "author": "0xQ71 <https://github.com/0xQ71>",
