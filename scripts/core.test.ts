@@ -394,6 +394,9 @@ test('proxy turns WebP images into PNG (llama-server cannot decode WebP)', async
   const url: string = out.messages[0].content[1].image_url.url
   assert.match(url, /^data:image\/png;base64,/)
   assert.equal(Buffer.from(url.split(',')[1], 'base64').subarray(1, 4).toString('latin1'), 'PNG')
+  // the next step resends the same picture: same PNG, from the cache
+  const again = JSON.parse((await webpToPng(body)).toString('utf8'))
+  assert.equal(again.messages[0].content[1].image_url.url, url)
   const plain = Buffer.from('{"messages":[{"role":"user","content":"hi"}]}')
   assert.equal(await webpToPng(plain), plain)
 })

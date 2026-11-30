@@ -47,6 +47,12 @@ on a 16 GB card 0.1.66 holds back 1280 MiB of VRAM against WDDM paging and keeps
 (16384-token chunks): 1658 / 1984 t/s, decode 62-64 t/s short and 46-51 t/s deep (0.2.18: 60-66 / 47-52), the
 125K needle found. The thorough tune of 0.2.20 itself said "already fastest" (it does not search these two).
 
+Strata 0.2.20 → 0.2.23 (engine 0.1.66 → 0.1.70, measured 2026-11-30, same settings and bench): prefill 30K / 126K
+1650-1834 / 1903-1956 t/s (0.2.20 the same day: 1642 / 1934), decode 60-62.5 t/s short and 47-51 t/s deep (0.2.20:
+62-64 / 46-55, within run-to-run noise), the needle found, 8 screenshot quiz pages answered the same. The thorough
+tune said "already fastest" again; a 600 MiB reserve (738 MB free) and `STRATA_DOT_X4=0` changed nothing, so the
+profile is unchanged. Model load stays ~55 s: 40 GiB of experts read at the disk's ~0.9 GiB/s.
+
 Vision on `flash`: Strata's elastic image encoder on the GPU (`vision: {gpu, elastic, max_tokens 4096,
 elastic_idle_s 60}` + `vram_elastic`): it starts with the first picture (3-16 s), the expert cache keeps ~0.8 GB free
 for it and takes it back 60 s after the last picture. A 36-frame contact sheet (1800x2665), time to the first token:

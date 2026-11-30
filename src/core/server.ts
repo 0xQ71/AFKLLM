@@ -3,6 +3,7 @@
 //   { "llamaServer": "C:\\Models\\llama.cpp\\b12063\\llama-server.exe",
 //     "defaultProfile": "q38",   (unset: flash with 64 GB RAM and Strata set up, else q38 — defaultProfileName)
 //     "profiles": { "mine": { "model": "D:\\x.gguf", "ctx": 65536, "args": { "n-gpu-layers": "99" } } } }
+import { createHash } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -117,11 +118,21 @@ export const BUILTIN_PROFILES: Record<string, ModelProfile> = {
         // caches fewer experts: 4572 slots instead of 0.1.64's 5188, with 1.7 GB of VRAM left unused after loading.
         // 350 MiB brings it back to 5139 slots and ~750 MB free (0.1.64 ran stable with 738 MB free).
         'vram-reserve-mib': '350',
+        // Keep the checkpoints spread back from the conversation's end (dense near it, thinner further back) instead
+        // of only the most recent ones. Harness compaction replays the oldest part of the history byte-for-byte plus
+        // a "summarize" message, i.e. it rewinds 20-40K tokens; the hybrid model can only rewind to a checkpoint, and
+        // without this the nearest one was the system prompt (12K): seen 2026-11-23, 135-200K re-read in 75-124 s per
+        // compaction. Measured 2026-11-30 on a 125K conversation rewound 33K: 8466 reused + 86678 read (45 s) without,
+        // 89696 reused + 5446 read (7.6 s) with it. Strata 0.2.23's tune also turns it on; set here so it stays.
+        'prompt-cache-spread': null,
       },
       config: {
         // 0.1.66 also keeps prompt chunks at 8192 on 16 GB cards (#5199); 16384 (0.1.64's) is what reads long prompts
         // fast here. Measured 2026-11-24, 30K / 125K prompts: 0.2.18 1591 / 1939 t/s, 0.2.20 as shipped 1020 / 1043,
         // 0.2.20 with these two settings 1658 / 1984; decode the same within noise (62-64 short, 46-51 deep).
+        // Strata 0.2.23 (engine 0.1.70, 2026-11-30, same settings; its thorough tune: "already fastest"): 1650-1834 /
+        // 1903-1956, decode 60-62.5 short and 47-51 deep, 8 screenshot quiz pages answered the same as on 0.2.20.
+        // Tried and dropped: reserve 600 (5143 slots, 738 MB free: no faster), STRATA_DOT_X4=0 (#7075: no change).
         env: { STRATA_NV_CHUNK: '16' },
         // GPU swap for images (swap.ts): the conversation goes to a file and comes back instead of being re-read
         slot_save_path: join(MODELS, '_kv'),
@@ -448,9 +459,29 @@ export function rewriteChatBody(raw: Buffer, contentType?: string, sampling?: Sa
 }
 
 /**
+ * WebP → PNG results by the WebP payload's hash, most recently used last. A chat resends every image it still holds
+ * with each step (Harness: up to 50), so without this the proxy decoded and re-encoded all of them every time:
+ * measured 41 ms per 1395x750 screenshot, ~2 s per step at 50 images (2026-11-30). Capped by size, not count.
+ */
+const pngCache = new Map<string, string>()
+let pngCacheBytes = 0
+const PNG_CACHE_MAX_BYTES = 384 * 1024 * 1024
+
+function cachePng(key: string, png: string): void {
+  pngCache.set(key, png)
+  pngCacheBytes += png.length
+  for (const [k, v] of pngCache) {
+    if (pngCacheBytes <= PNG_CACHE_MAX_BYTES || k === key) break
+    pngCache.delete(k)
+    pngCacheBytes -= v.length
+  }
+}
+
+/**
  * llama-server (stb_image) cannot decode WebP, but harness clients re-encode images to WebP (alpha) before sending.
- * Turn every data:image/webp URL in a chat body into PNG. Needs @napi-rs/canvas (absent in the single-file exe:
- * then the body passes unchanged). Returns the original buffer when there is nothing to convert.
+ * Turn every data:image/webp URL in a chat body into PNG (each distinct image once: pngCache). Needs @napi-rs/canvas
+ * (absent in the single-file exe: then the body passes unchanged). Returns the original buffer when there is nothing
+ * to convert.
  */
 export async function webpToPng(raw: Buffer): Promise<Buffer> {
   if (!raw.includes('data:image/webp')) return raw
@@ -462,12 +493,22 @@ export async function webpToPng(raw: Buffer): Promise<Buffer> {
   const convert = async (url: string): Promise<string> => {
     const m = /^data:image\/webp;base64,(.+)$/s.exec(url)
     if (!m) return url
+    const key = createHash('sha1').update(m[1]).digest('hex')
+    const hit = pngCache.get(key)
+    if (hit) {
+      pngCache.delete(key)
+      pngCache.set(key, hit)
+      changed++
+      return hit
+    }
     try {
       const img = await canvas.loadImage(Buffer.from(m[1], 'base64'))
       const c = canvas.createCanvas(img.width, img.height)
       c.getContext('2d').drawImage(img, 0, 0)
       changed++
-      return 'data:image/png;base64,' + c.toBuffer('image/png').toString('base64')
+      const png = 'data:image/png;base64,' + c.toBuffer('image/png').toString('base64')
+      cachePng(key, png)
+      return png
     } catch { return url }
   }
   const walk = async (v: unknown): Promise<void> => {

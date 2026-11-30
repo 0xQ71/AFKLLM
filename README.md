@@ -205,7 +205,7 @@ llama-server должен оставаться ниже ~15,5 ГБ: дальше
 3. [Strata Terminal](https://github.com/Niko1221/Strata) (MIT; ставится в `%LOCALAPPDATA%\Strata`, без прав
    администратора, PATH не трогает): `irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex`.
    Затем один раз `scripts\strata-setup.cmd`: подготовка модели на месте (+1,7 ГБ), загрузка движка и драфтера
-   DFlash2, полный подбор настроек (~15–20 мин), пресет `afk-flash`. Проверено со Strata 0.2.20 (движок 0.1.66).
+   DFlash2, полный подбор настроек (~15–20 мин), пресет `afk-flash`. Проверено со Strata 0.2.23 (движок 0.1.70).
    Обновление Strata: `strata update`, затем снова `scripts\strata-setup.cmd` (пресет подстраивается под новый движок).
 4. `scripts\harness.cmd` (или `afk api`): при 64 ГБ ОЗУ и готовой Strata профиль `flash` выбирается сам. Загрузка
    ~60–80 с. AFKLLM запускает сервер Strata на порту 18301 вместо llama-server, поэтому прокси, смена модели и

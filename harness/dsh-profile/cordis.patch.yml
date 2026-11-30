@@ -29,6 +29,13 @@
         # (the GPU keeps the 104K context): a 1920x1080 screenshot took 36 s and 2107 tokens, 1366x768 takes 15 s and
         # 1099 tokens and the text on screen stays readable (measured 2026-11-13). llama-server allows up to 2048.
         requestImagePixelBudget: 1048576
+        # Images a request keeps: Harness sends every one with each step, and when there are more than this it replaces
+        # the oldest by a placeholder text. That edits the start of the chat, so the whole conversation is read again
+        # (seen 2026-11-30: a test with 64 screenshots, 50 kept and 10 dropped at a time = a 115-121K re-read, 125-134 s,
+        # after every 10 more screenshots). 60 stays under Strata's 64-picture cache (more would re-encode the pictures
+        # on every step); dropping 40 at once makes that re-read happen once per 40 screenshots.
+        maxRequestImages: 60
+        imageOffloadCountQuantum: 40
         retryPolicy:
           mode: normal
           # survives a restart of `afk api` (the model reloads in ~10 s)
@@ -199,6 +206,9 @@
           - &afk_tool_fs
             id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              # Harness 0.2.3-alpha.3 offers apply_patch beside edit by default; keep the tool set of 0.2.3-alpha.2 (edit only)
+              applyPatch: false
           - &afk_tool_fs_search
             id: tool-fs-search
             name: '@deepseek-ai/dsh-tool-fs-search'
