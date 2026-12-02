@@ -4,7 +4,8 @@
 #   - every llama-server.exe (afk api restarts it detached after a model switch or an image) and the Strata server
 #     afk started for the profile flash (with its engine);
 #   - ComfyUI that afk api starts for image generation (port 8190), the offline translator (mt-server.py) and the
-#     harness-watch window.
+#     harness-watch window;
+#   - remote access (started by harness.cmd): the gateway (`afk remote serve`), its `dsh web` and the tunnel afk-wg.
 # Other node / python processes (other projects, MCP servers of other apps) are not touched.
 #   scripts\afk-stop.cmd             everything above
 #   scripts\afk-stop.cmd -KeepHarness only the model side: Harness stays open
@@ -37,6 +38,16 @@ if (-not $KeepHarness) {
   $harness = @(Find { $_.Name -eq 'DeepSeek Harness.exe' })
   $hids = $harness | ForEach-Object { $_.ProcessId }
   foreach ($p in $harness | Where-Object { $hids -notcontains $_.ParentProcessId }) { Stop-Tree $p.ProcessId 'DeepSeek Harness' }
+  # remote access: the gateway (`afk remote serve`) with its `dsh web` (a "DeepSeek Harness.exe" under cmd.exe, also
+  # stopped by the loop above when left alone), then the WireGuard tunnel (this user may stop it: afk remote setup)
+  foreach ($p in Find { ($_.Name -eq 'node.exe' -and $_.CommandLine -like '*src\cli\main.ts*' -or $_.Name -eq 'afk.exe') -and $_.CommandLine -match '\sremote\s+serve(\s|$)' }) { Stop-Tree $p.ProcessId 'удалённый доступ (шлюз)' }
+  foreach ($p in Find { $_.Name -match '^(cmd\.exe|DeepSeek Harness\.exe)$' -and $_.CommandLine -like '*--profile web*' -and $_.CommandLine -like '*--public-url https://10.77.0.1*' }) { Stop-Tree $p.ProcessId 'удалённый доступ (dsh web)' }
+  $tunnel = Get-Service 'WireGuardTunnel$afk-wg' -ErrorAction SilentlyContinue
+  if ($tunnel -and $tunnel.Status -ne 'Stopped') {
+    $null = & sc.exe stop 'WireGuardTunnel$afk-wg'
+    if ($LASTEXITCODE) { Write-Warning "туннель afk-wg не остановлен (sc stop: $LASTEXITCODE; права даёт afk remote setup)" }
+    else { Write-Host '  остановлено: удалённый доступ (туннель afk-wg)'; $stopped++ }
+  }
 }
 
 foreach ($p in Find { $_.Name -eq 'cmd.exe' -and $_.CommandLine -like '*AFKLLM: прокси*' }) { Stop-Tree $p.ProcessId "окно 'AFKLLM: прокси'" }

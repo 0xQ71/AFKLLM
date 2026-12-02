@@ -23,6 +23,7 @@ import { dangerousFolder, isDirectory } from '../core/workspace'
 import { createInterface as createLineReader } from 'node:readline/promises'
 import { GpuSwap, killListener, waitDown } from '../core/swap'
 import { strataMissing } from '../core/strata'
+import { remoteMain } from '../core/remote'
 import type { GenerateImageRequest, GenerateImageResult } from '../core/tools'
 import { PERMISSION_MODES, type AgentEvent, type PermissionDecision, type PermissionMode } from '../core/types'
 import { c } from './ansi'
@@ -58,6 +59,7 @@ Usage: afk [options] [prompt]
        afk llama [-m <profile>]  only llama-server for a profile, on <port>+1 (default 18301), until Ctrl+C; a later
                                  afk api reuses it, and the model survives the proxy stopping or crashing
        afk models [--json]       list the model profiles (afk api loads the one a client names as its model)
+       afk remote ...            the agent from a phone / another PC away from home (WireGuard + sign-in): afk remote help
 
 Options:
   -p, --print               run the prompt non-interactively and print the result
@@ -510,6 +512,12 @@ async function serveLlama(a: Args): Promise<number> {
 // ---------------------------------------------------------------- main
 
 async function main(): Promise<number> {
+  if (process.argv[2] === 'remote') {
+    try { return await remoteMain(process.argv.slice(3)) } catch (e) {
+      process.stderr.write(c.red(`✗ ${(e as Error).message}\n`))
+      return 1
+    }
+  }
   let a: Args
   try { a = parseArgs(process.argv.slice(2)) } catch (e) {
     process.stderr.write(`${(e as Error).message}\n\n${USAGE}`)

@@ -51,12 +51,15 @@ $chosen = $profiles | Where-Object { $_.name -eq $Model } | Select-Object -First
 if (-not $chosen -and $Model -notmatch '\.gguf$') { throw "нет такого профиля: $Model (есть: $(($profiles | ForEach-Object { $_.name }) -join ', '))" }
 
 # New Harness chats start on the chosen model. The q38 entry keeps the .gguf path as its id (older sessions use it).
-if ($chosen -and (Test-Path $harnessPatch)) {
-  $id = if ($chosen.name -eq 'q38') { $chosen.model } else { $chosen.name }
-  $text = [IO.File]::ReadAllText($harnessPatch)
+# The same for the profile "web" of remote access (afk remote), if it is set up.
+foreach ($patch in $harnessPatch, (Join-Path $env:USERPROFILE '.dsh\profiles\web\cordis.patch.yml')) {
+  if (-not $chosen -or -not (Test-Path $patch)) { continue }
+  $text = [IO.File]::ReadAllText($patch)
+  # (a profile installed from the current harness\dsh-profile names the q38 entry "q38", older ones the .gguf path)
+  $id = if ($chosen.name -eq 'q38' -and $text -notmatch '(?m)^\s+- id: q38\s*$') { $chosen.model } else { $chosen.name }
   $rx = New-Object Text.RegularExpressions.Regex('(?ms)(^- id: agent-default-model\b.*?^\s+model: )[^\r\n]*')
   $new = $rx.Replace($text, [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Groups[1].Value + $id }, 1)
-  if ($new -ne $text) { [IO.File]::WriteAllText($harnessPatch, $new, (New-Object Text.UTF8Encoding $false)) }
+  if ($new -ne $text) { [IO.File]::WriteAllText($patch, $new, (New-Object Text.UTF8Encoding $false)) }
 }
 
 function Test-Up([int]$p) {
@@ -72,6 +75,24 @@ function Wait-Up([int]$p, [string]$what, [string]$window) {
     if ($t -ge 300) { Write-Host ''; throw "$what`: нет ответа за 5 минут, посмотрите окно '$window'" }
   }
   Write-Host "`r$what`: готово за $t с          "
+}
+
+# Remote access (afk remote setup done): the WireGuard tunnel afk-wg and the gateway https://10.77.0.1:8443 to the
+# agent from a phone / another PC, hidden, with its own `dsh web`. scripts\afk-stop.ps1 stops all of it again.
+# (afk remote setup lets this user start / stop the tunnel service without admin rights.)
+$remoteLauncher = Join-Path $env:USERPROFILE '.afkllm\remote\serve.vbs'
+if (Test-Path $remoteLauncher) {
+  $tunnel = Get-Service 'WireGuardTunnel$afk-wg' -ErrorAction SilentlyContinue
+  if ($tunnel -and $tunnel.Status -ne 'Running') {
+    $null = & sc.exe start 'WireGuardTunnel$afk-wg'
+    if ($LASTEXITCODE) { Write-Warning "туннель afk-wg не запустился (sc start: $LASTEXITCODE)" } else { Write-Host 'Удалённый доступ: туннель afk-wg включён.' }
+  }
+  if (Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 8443 -State Listen -ErrorAction SilentlyContinue) {
+    Write-Host 'Удалённый доступ уже работает (https://10.77.0.1:8443).'
+  } else {
+    Start-Process wscript.exe -ArgumentList "`"$remoteLauncher`""
+    Write-Host 'Удалённый доступ: шлюз https://10.77.0.1:8443 запущен.'
+  }
 }
 
 # Two windows, the model first:
@@ -116,7 +137,9 @@ if (Test-Model) {
 }
 
 if (-not $NoHarness) {
-  if (Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue) {
+  # the app itself, not dsh (`dsh web` of remote access runs as "DeepSeek Harness.exe ... dsh-desktop-host\lib\cli.js")
+  $app = Get-CimInstance Win32_Process -Filter "Name = 'DeepSeek Harness.exe'" | Where-Object { $_.CommandLine -notlike '*dsh-desktop-host*cli.js*' }
+  if ($app) {
     Write-Host 'DeepSeek Harness уже открыт (модель для новых чатов применится после его перезапуска; в открытом чате выберите её в списке моделей).'
   } elseif (Test-Path $harnessExe) {
     Start-Process $harnessExe

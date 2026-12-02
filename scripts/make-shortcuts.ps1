@@ -29,4 +29,4 @@ function Make([string]$name, [string]$target, [string]$arguments, [string]$icon,
 $startIcon = if (Test-Path $harnessExe) { "$harnessExe,0" } else { "$shell32,137" }
 Make 'AFKLLM — запустить' (Join-Path $root 'scripts\harness.cmd') '' $startIcon 'Модель по умолчанию + прокси + DeepSeek Harness'
 Make 'AFKLLM — остановить модель' (Join-Path $root 'scripts\afk-stop.cmd') '-KeepHarness' "$shell32,109" 'Выгрузить модель (освободить видеокарту и ОЗУ), DeepSeek Harness оставить'
-Make 'AFKLLM — выключить всё' (Join-Path $root 'scripts\afk-stop.cmd') '' "$shell32,27" 'Остановить модель, прокси, ComfyUI и закрыть DeepSeek Harness'
+Make 'AFKLLM — выключить всё' (Join-Path $root 'scripts\afk-stop.cmd') '' "$shell32,27" 'Остановить модель, прокси, ComfyUI, удалённый доступ и закрыть DeepSeek Harness'
