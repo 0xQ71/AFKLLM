@@ -112,15 +112,19 @@ export function createLevels() {
   const same = (a, b) => a?.provider === b?.provider && a?.model === b?.model && a?.reasoningEffort === b?.reasoningEffort
   const select = (agent, sel) => { try { agent.model.select(sel) } catch { /* the chat keeps its level */ } }
   return {
-    use(agent, level) {
-      if (!level || level === 'chat' || typeof agent?.model?.current !== 'function') return
+    // `loaded`: the AFKLLM model loaded now (afk api /v1/models). An AFKLLM chat on another model moves to it and
+    // stays there (only the level comes back): the screenshot is answered at once instead of after a model reload.
+    use(agent, level, loaded) {
+      if (typeof agent?.model?.current !== 'function') return
       const cur = agent.model.current()
       if (!cur) return
       const st = chats.get(agent.session)
-      if (!st && cur.reasoningEffort === level) return
-      const ours = { provider: cur.provider, model: cur.model, reasoningEffort: level }
+      const model = loaded && cur.provider === 'afkllm' ? loaded : cur.model
+      const effort = !level || level === 'chat' ? cur.reasoningEffort : level
+      if (!st && cur.reasoningEffort === effort && cur.model === model) return
+      const ours = { provider: cur.provider, model, reasoningEffort: effort }
       const waiting = st ? st.waiting : agent.status === 'running'
-      chats.set(agent.session, { prev: st ? st.prev : cur, ours, waiting })
+      chats.set(agent.session, { prev: st ? st.prev : { ...cur, model }, ours, waiting })
       if (!waiting) select(agent, ours)
     },
     turnEnded(session, agent) {
@@ -177,6 +181,15 @@ export function apply(ctx, config = {}) {
     hotkey: config.hotkey === false ? null : (config.hotkey ?? 'Ctrl+Alt+S'),
     prompt: config.prompt ?? DEFAULT_PROMPT,
     notify: config.notify !== false,
+    api: String(config.api ?? 'http://127.0.0.1:18300').replace(/\/+$/, ''),
+  }
+  /** the AFKLLM model loaded now (afk api), or undefined (afk api down, an old afk without `loaded`) */
+  const loadedModel = async () => {
+    try {
+      const r = await fetch(`${opt.api}/v1/models`, { signal: AbortSignal.timeout(1500) })
+      const j = await r.json()
+      return (j.data ?? []).find((m) => m.loaded)?.id
+    } catch { return undefined }
   }
   /** screenshot thinking level: /screen effort (screen.json) > config.effort > low */
   let effort = parseEffort(config.effort) ?? 'low'
@@ -229,7 +242,7 @@ export function apply(ctx, config = {}) {
     const [ref] = await ctx.attachments.saveImages([{ data, mediaType: 'image/png' }])
     const text = buildText({ ...cap, how }, question, opt.prompt)
     pending.add(agent.session)
-    levels.use(agent, level)
+    levels.use(agent, level, await loadedModel())
     agent.followup(Object.freeze({
       role: 'user', id: randomUUID(), source: { kind: 'user' },
       content: [{ type: 'text', text }, { type: 'image', attachment: ref }],

@@ -13,6 +13,7 @@ import ctypes
 import hashlib
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -91,6 +92,21 @@ def flash_plan(root: Path) -> list[Item]:
     return [Item(f"[flash] {Path(n).name}", f"{base}/{n}", q / Path(n).name) for n in names] + [
         Item("[flash] mmproj-Qwen3.8-Flash-Next-BF16.gguf", f"{base}/mmproj-Qwen3.8-Flash-Next-BF16.gguf",
              q / "mmproj-Qwen3.8-Flash-Next-BF16.gguf"),
+    ]
+
+
+BASALT_TAG = "v0.7.1"
+BASALT_DIR = Path(r"C:\Tools\basalt")  # engine (~0.3 GB unpacked); the packs go under --root
+
+
+def basalt_plan(root: Path) -> list[Item]:
+    """Basalt (jesdga95/basalt, Windows x64 release) + its Qwen4-35B-A3B NVFP4 pack (~34.4 GB) under <root>.
+    (Flash-Next stays on Strata: its Basalt packs run slower on one 16 GB card under Windows.)"""
+    zip_name = f"basalt-{BASALT_TAG}-windows-x64.zip"
+    return [
+        Item(f"[basalt] {zip_name}", f"https://github.com/jesdga95/basalt/releases/download/{BASALT_TAG}/{zip_name}",
+             root / "_basalt" / zip_name, extract_to=BASALT_DIR / BASALT_TAG),
+        hf("jesdga/Qwen4-35B-A3B-Basalt", "Qwen4-35B-A3B-NVFP4.basalt", "[basalt] Qwen4-35B-A3B-NVFP4", root),
     ]
 
 
@@ -383,6 +399,12 @@ def fetch_segment(it: Item, path: Path, start: int, end: int, view: View, lock: 
 def download(it: Item, idx: int, view: View, streams: int) -> None:
     it.dest.parent.mkdir(parents=True, exist_ok=True)
     marker = it.dest.with_name(it.dest.name + ".verified")
+    if it.sha256 and marker.exists() and marker.read_text(encoding="utf-8").strip() != it.sha256:
+        # the repo replaced the file (same name, new content): the copy here is an old version
+        view.println(f"   {it.label}: на Hugging Face новая версия файла, скачиваю заново")
+        marker.unlink()
+        if it.dest.exists():
+            it.dest.unlink()
     if it.dest.exists() and it.dest.stat().st_size == it.size and it.sha256 and not marker.exists():
         # a complete file from elsewhere (a browser, another tool): check it instead of downloading it again
         view.println(f"   {it.label}: файл уже есть, проверяю SHA-256…")
@@ -482,6 +504,8 @@ def main() -> int:
     ap.add_argument("--stage0", action="store_true", help="the old stage-0 LLM candidate list instead")
     ap.add_argument("--flash", action="store_true",
                     help="only the `flash` model (Qwen3.8-Flash-Next IQ3_XXS for Strata, ~76.7 GB, needs 64 GB RAM)")
+    ap.add_argument("--basalt", action="store_true",
+                    help="Basalt engine + its Qwen4-35B-A3B NVFP4 pack (~34.4 GB)")
     args = ap.parse_args()
     if os.name == "nt":
         os.system("")  # enable ANSI cursor control in the Windows console
@@ -493,7 +517,8 @@ def main() -> int:
     root.mkdir(parents=True, exist_ok=True)
     status = root / "_download-status.json"
 
-    items = stage0_candidates(root) if args.stage0 else flash_plan(root) if args.flash else build_plan(root)
+    items = (stage0_candidates(root) if args.stage0 else flash_plan(root) if args.flash
+             else basalt_plan(root) if args.basalt else build_plan(root))
     if args.only:
         items = [i for i in items if args.only.lower() in i.label.lower()]
     print(" AFKLLM · загрузка моделей в", root)
@@ -502,6 +527,13 @@ def main() -> int:
     for i, it in enumerate(items, 1):
         print(f"   {i}. {it.label:<44} {fmt_bytes(it.size)}  → {it.dest}")
     print(f"   итого {fmt_bytes(sum(i.size for i in items)).strip()}\n", flush=True)
+    # bytes still to come (a file already here in full is skipped later) against the free space of the target disk
+    need = sum(i.size for i in items if not (i.dest.exists() and i.dest.stat().st_size == i.size))
+    free = shutil.disk_usage(root).free
+    if need > free:
+        print(f" ✗ на диске {root.anchor} свободно {fmt_bytes(free).strip()}, а скачать нужно {fmt_bytes(need).strip()}: "
+              "освободите место или укажите другой --root", flush=True)
+        return 1
 
     view = View(items, status)
     failed = []

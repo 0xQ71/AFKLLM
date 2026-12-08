@@ -5,6 +5,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { basaltHealth, basaltUnload } from './basalt'
 import { ComfyRunner, type ImageRequest, type ImageResult } from './imagegen'
 
 const MODELS = process.env.AFK_MODELS_DIR || 'C:\\Models'
@@ -62,6 +63,17 @@ export function killListener(port: number): void {
   { windowsHide: true })
 }
 
+/**
+ * Stop a model server and wait until it is gone: one this process started (`stop`) or one it found running (`reused`:
+ * whatever listens on its port). Basalt is unloaded first, so its conversations survive on disk (basaltUnload).
+ */
+export async function releaseServer(s: { url: string; reused: boolean; stop: () => void }, ms = 30_000): Promise<void> {
+  await basaltUnload(s.url)
+  if (s.reused) killListener(Number(new URL(s.url).port))
+  else s.stop()
+  await waitDown(s.url, ms)
+}
+
 export async function waitDown(url: string, ms = 30_000): Promise<void> {
   const t0 = Date.now()
   while (Date.now() - t0 < ms) {
@@ -87,15 +99,18 @@ export class GpuSwap {
     let unloaded = false
     let kvRestored = false
     try {
-      // 1. KV cache → file, so the next turn does not re-read the whole conversation
+      // 1. KV cache → file, so the next turn does not re-read the whole conversation (llama-server's slot save;
+      // Basalt has no slots: releaseServer unloads it gracefully and its disk tier restores the chat at the next turn)
       let t = Date.now()
-      try {
-        mkdirSync(KV_DIR, { recursive: true })
-        await slot(this.h.llmUrl(), 'save', kvFile)
-        saved = true
-        lap('kv_save_s', t)
-      } catch (e) {
-        say(`KV cache not saved (${(e as Error).message}); the next turn will re-read the context`)
+      if (!(await basaltHealth(this.h.llmUrl()))) {
+        try {
+          mkdirSync(KV_DIR, { recursive: true })
+          await slot(this.h.llmUrl(), 'save', kvFile)
+          saved = true
+          lap('kv_save_s', t)
+        } catch (e) {
+          say(`KV cache not saved (${(e as Error).message}); the next turn will re-read the context`)
+        }
       }
       // 2. unload LLM + vision projector (one process)
       t = Date.now()

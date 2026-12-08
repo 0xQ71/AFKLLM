@@ -1,7 +1,9 @@
 ﻿# One click: the local model + DeepSeek Harness on top of it. Windows: "llama-server" (the model and its live
 # progress, scripts\afk-llama.ps1) and "AFKLLM: прокси" (afk api: /v1, MCP tools, search, image generation).
-#   scripts\harness.cmd                 default model (flash with 64 GB RAM and Strata set up, else q38) + Harness, no questions
-#   scripts\harness.cmd -Ask            asks which model to load first (Enter = default)
+#   scripts\harness.cmd                 asks which model to load: one key (1, 2, ...); Enter or 10 s = the model loaded last
+#                                       (~/.afkllm/last-model, written by afk api; else the default: q4-b with Basalt set
+#                                       up, else flash with 64 GB RAM and Strata, else q38) + Harness
+#   scripts\harness.cmd -NoAsk          no question: the model loaded last (else the default)
 #   scripts\harness.cmd -Model q38-128k this profile (list: scripts\afk.cmd models)
 #   scripts\harness.cmd -Watch          ...and a window that shows what the agent is doing (scripts/harness-watch.mjs)
 #   scripts\harness.cmd -NoHarness      only the model
@@ -10,7 +12,7 @@
 # Settings live in one place each: sampling / context / llama flags in src/core/server.ts (profile q38: temp 0.6,
 # top_p 0.95, top_k 20, min_p 0, presence 0, thinking always on, 16K thinking per step), the Harness side in
 # ~/.dsh/profiles/desktop/cordis.patch.yml (provider afkllm, compaction, MCP tools) and ~/.dsh/AGENTS.md (agent rules).
-param([string]$Model = '', [switch]$Ask, [switch]$Watch, [switch]$NoHarness, [int]$Port = 18300)
+param([string]$Model = '', [switch]$Ask, [switch]$NoAsk, [switch]$Watch, [switch]$NoHarness, [int]$Port = 18300)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $afk = Join-Path $root 'scripts\afk.cmd'
@@ -33,20 +35,35 @@ $profiles = @($json | ForEach-Object { $_ })
 if (-not $profiles.Count) { throw 'afk models вернул пустой список' }
 $def = ($profiles | Where-Object { $_.default } | Select-Object -First 1).name
 if (-not $def) { $def = $profiles[0].name }
-if (-not $Model -and -not $Ask) { $Model = $def }
-if (-not $Model) {
+# the model afk api loaded last (also after a switch in the Harness model picker), if it is still there
+$last = ($profiles | Where-Object { $_.last -and $_.available } | Select-Object -First 1).name
+if ($last) { $def = $last }
+$offer = @($profiles | Where-Object { $_.available })
+if (-not $Model -and -not $NoAsk -and $offer.Count -gt 1) {
+  Write-Host ''
   Write-Host 'Какую модель загрузить?'
-  for ($i = 0; $i -lt $profiles.Count; $i++) {
-    $p = $profiles[$i]
-    $mark = if ($p.name -eq $def) { '*' } else { ' ' }
-    $miss = if ($p.available) { '' } else { '  (нет файла модели)' }
-    Write-Host ("  {0}{1}) {2,-10} {3} · контекст {4}K{5}" -f $mark, ($i + 1), $p.name, $p.label, [int]($p.ctx / 1024), $miss)
+  for ($i = 0; $i -lt $offer.Count; $i++) {
+    $p = $offer[$i]
+    $mark = if ($p.name -eq $def) { '  <- последняя' } else { '' }
+    Write-Host ("  {0}) {1,-6} {2}{3}" -f ($i + 1), $p.name, $p.label, $mark)
   }
-  $ans = Read-Host "Номер или имя (Enter = $def)"
-  if (-not $ans) { $Model = $def }
-  elseif ($ans -match '^\d+$' -and [int]$ans -ge 1 -and [int]$ans -le $profiles.Count) { $Model = $profiles[[int]$ans - 1].name }
-  else { $Model = $ans.Trim() }
+  Write-Host ("Нажмите цифру. Enter или 10 с без нажатия = {0}" -f $def)
+  $Model = $def
+  try {
+    $t0 = Get-Date
+    while (((Get-Date) - $t0).TotalSeconds -lt 10) {
+      if ([Console]::KeyAvailable) {
+        $k = [Console]::ReadKey($true)
+        if ($k.Key -eq 'Enter') { break }
+        $n = 0
+        if ([int]::TryParse([string]$k.KeyChar, [ref]$n) -and $n -ge 1 -and $n -le $offer.Count) { $Model = $offer[$n - 1].name; break }
+      }
+      Start-Sleep -Milliseconds 50
+    }
+  } catch { }   # no console to read keys from (started hidden): the default
+  Write-Host "Модель: $Model"
 }
+if (-not $Model) { $Model = $def }
 $chosen = $profiles | Where-Object { $_.name -eq $Model } | Select-Object -First 1
 if (-not $chosen -and $Model -notmatch '\.gguf$') { throw "нет такого профиля: $Model (есть: $(($profiles | ForEach-Object { $_.name }) -join ', '))" }
 
@@ -63,7 +80,13 @@ foreach ($patch in $harnessPatch, (Join-Path $env:USERPROFILE '.dsh\profiles\web
 }
 
 function Test-Up([int]$p) {
-  try { (Invoke-WebRequest "http://127.0.0.1:$p/health" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { $false }
+  # Basalt answers 200 while it is still loading, with "loaded": false
+  try {
+    $r = Invoke-WebRequest "http://127.0.0.1:$p/health" -UseBasicParsing -TimeoutSec 2
+    $ok = $r.StatusCode -eq 200
+    if ($ok -and $r.Content -match '"service"\s*:\s*"basalt"' -and $r.Content -match '"loaded"\s*:\s*false') { $ok = $false }
+    $ok
+  } catch { $false }
 }
 function Test-Model { Test-Up $Port }
 function Wait-Up([int]$p, [string]$what, [string]$window) {
@@ -105,9 +128,14 @@ if (-not (Test-Model)) {
     # a model window is already up: start the proxy on the model it serves, a switch (below) loads the chosen one
     $servedPath = ''
     $isStrata = $false
-    try { $isStrata = (Invoke-RestMethod "http://127.0.0.1:$llamaPort/health" -TimeoutSec 5).service -eq 'strata' } catch {}
-    if (-not $isStrata) { try { $servedPath = [string](Invoke-RestMethod "http://127.0.0.1:$llamaPort/props" -TimeoutSec 5).model_path } catch {} }
+    $h = $null
+    try { $h = Invoke-RestMethod "http://127.0.0.1:$llamaPort/health" -TimeoutSec 5 } catch {}
+    $isStrata = $h -and $h.service -eq 'strata'
+    # Basalt reports the pack's file name (without .basalt) as its model
+    $isBasalt = $h -and $h.service -eq 'basalt'
+    if (-not $isStrata -and -not $isBasalt) { try { $servedPath = [string](Invoke-RestMethod "http://127.0.0.1:$llamaPort/props" -TimeoutSec 5).model_path } catch {} }
     $served = if ($isStrata) { ($profiles | Where-Object { $_.engine -eq 'strata' } | Select-Object -First 1).name }
+              elseif ($isBasalt) { ($profiles | Where-Object { $_.engine -eq 'basalt' -and [IO.Path]::GetFileNameWithoutExtension($_.model) -eq $h.model } | Select-Object -First 1).name }
               else { ($profiles | Where-Object { $_.model -eq $servedPath } | Select-Object -First 1).name }
     $apiModel = if ($served) { $served } else { $Model }
     Write-Host "llama-server уже работает ($apiModel)."

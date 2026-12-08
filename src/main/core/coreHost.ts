@@ -6,8 +6,9 @@ import { Agent } from '../../core/agent'
 import { imageGenMissing } from '../../core/imagegen'
 import { LlmClient } from '../../core/llm'
 import { defaultProfileName, ensureServer, loadConfig, profiles, type ModelProfile, type RunningServer } from '../../core/server'
+import { basaltUnload } from '../../core/basalt'
 import { listSessions, loadSession, newSessionId, saveSession } from '../../core/session'
-import { GpuSwap, killListener, waitDown } from '../../core/swap'
+import { GpuSwap, releaseServer, waitDown } from '../../core/swap'
 import { dangerousFolder, isDirectory } from '../../core/workspace'
 import { app } from 'electron'
 import { dirname } from 'node:path'
@@ -84,18 +85,13 @@ class CoreHost {
         await this.llm.probe()
         this.swap = imageGenMissing().length ? null : new GpuSwap({
           llmUrl: () => this.server!.url,
-          stopLlm: async () => {
-            const s = this.server!
-            if (s.reused) killListener(Number(new URL(s.url).port))
-            else s.stop()
-            await waitDown(s.url)
-          },
+          stopLlm: async () => { await releaseServer(this.server!) },
           startLlm: async () => { this.server = await ensureServer(this.profile(), loadConfig()) },
           emit: (m) => send({ kind: 'activity', sessionId: this.activeSession, message: m }),
         })
         this.setStatus({
           state: 'ready', message: undefined, ctx: this.llm.ctxSize,
-          vision: !!profile.args?.mmproj || !!profile.strata, imagegen: !!this.swap,
+          vision: !!profile.args?.mmproj || !!profile.strata || !!profile.basalt?.args?.vision, imagegen: !!this.swap,
         })
       } catch (e) {
         this.setStatus({ state: 'error', message: (e as Error).message })
@@ -117,7 +113,7 @@ class CoreHost {
     const profile = this.profile()
     return new Agent({
       cwd, llm: this.llm!, mode: 'default', sampling: profile.sampling as never,
-      vision: !!profile.args?.mmproj || !!profile.strata,
+      vision: !!profile.args?.mmproj || !!profile.strata || !!profile.basalt?.args?.vision,
       generateImage: this.swap ? this.generateImage : undefined,
       emit: (event) => send({ kind: 'agent', sessionId: id, event }),
       ask: (request) => new Promise((resolve) => {
@@ -209,6 +205,7 @@ class CoreHost {
     this.server = null
     this.llm = null
     if (s && !s.reused) {
+      await basaltUnload(s.url, 20_000) // Basalt keeps its conversations on disk for the next load
       s.stop()
       try { await waitDown(s.url, 20_000) } catch { /* it is being killed anyway */ }
     }

@@ -81,3 +81,21 @@ test('answerSnippet: the "Ответ:" line first, markdown stripped, shortened'
   assert.equal(answerSnippet('x'.repeat(300), 10).length, 10)
   assert.equal(answerSnippet(undefined), '')
 })
+
+test('levels: a screenshot moves an AFKLLM chat to the loaded model and keeps it there', () => {
+  const lv = createLevels()
+  const a = fakeAgent('high')
+  const was = a.model.current().model
+  const other = was === 'flash' ? 'q4-b' : 'flash'
+  lv.use(a, 'low', other)
+  assert.deepEqual(a.model.current(), { ...a.model.current(), model: other, reasoningEffort: 'low' })
+  lv.turnEnded(a.session, a)
+  assert.equal(a.model.current().model, other)
+  assert.equal(a.model.current().reasoningEffort, 'high')
+  const b = fakeAgent('low')
+  lv.use(b, 'chat', b.model.current().model)
+  assert.deepEqual(b.calls, [])
+  const c = fakeAgent('low')
+  lv.use(c, 'chat', 'q4-b-other')
+  assert.equal(c.model.current().model, 'q4-b-other')
+})

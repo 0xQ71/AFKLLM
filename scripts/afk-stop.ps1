@@ -33,6 +33,26 @@ Write-Host 'Останавливаю AFKLLM...'
 $procs = @(Get-CimInstance Win32_Process)
 function Find([scriptblock]$match) { $procs | Where-Object $match }
 
+# Basalt first, before anything above it is killed: unloading it gracefully writes its conversations to the disk tier
+# (conversation-cache-disk-mib), so the next start restores a long chat in seconds instead of re-reading it
+$bids = @(Find { ($_.Name -eq 'basalt.exe') -or ($_.Name -eq 'python.exe' -and $_.ExecutablePath -like '*basalt\*\.venv\*') } | ForEach-Object { $_.ProcessId })
+# the server listens in a child: the .venv python.exe is a launcher that starts the base interpreter
+for ($grew = $bids.Count; $grew) {
+  $more = @(Find { $bids -contains $_.ParentProcessId -and $bids -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId })
+  $bids += $more; $grew = $more.Count
+}
+if ($bids.Count) {
+  foreach ($port in @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $bids -contains $_.OwningProcess } | ForEach-Object { $_.LocalPort } | Sort-Object -Unique)) {
+    try {
+      $h = Invoke-RestMethod "http://127.0.0.1:$port/health" -TimeoutSec 2
+      if ($h.service -eq 'basalt' -and $h.loaded) {
+        $null = Invoke-WebRequest "http://127.0.0.1:$port/unload" -Method Post -ContentType 'application/json' -Body '{}' -UseBasicParsing -TimeoutSec 60
+        Write-Host '  Basalt: разговоры сохранены на диск, модель выгружена'
+      }
+    } catch {}
+  }
+}
+
 if (-not $KeepHarness) {
   # the main Harness process = the one whose parent is not Harness itself; the rest are its children
   $harness = @(Find { $_.Name -eq 'DeepSeek Harness.exe' })
@@ -62,6 +82,8 @@ foreach ($p in Find { $_.Name -eq 'python.exe' -and $_.CommandLine -like '*mt-se
 foreach ($p in Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue) { Stop-Tree $p.Id 'llama-server' }
 # Strata (profile flash): the Python server afk started on its config in ~/.afkllm/strata, with the engine under it
 foreach ($p in Find { $_.Name -eq 'python.exe' -and $_.CommandLine -like '*serve.server*' -and $_.CommandLine -like '*.afkllm\strata\*' }) { Stop-Tree $p.ProcessId 'Strata (модель)' }
+# Basalt (profiles *-b): basalt.exe and the server's Python from its .venv, with the engine under them
+foreach ($p in Find { ($_.Name -eq 'basalt.exe') -or ($_.Name -eq 'python.exe' -and $_.ExecutablePath -like '*basalt\*\.venv\*') }) { Stop-Tree $p.ProcessId 'Basalt (модель)' }
 # an engine left without its server (the server was killed alone): it still holds the GPU and ~47 GB of RAM
 $alive = @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId })
 foreach ($p in Find { $_.Name -match '^strata(-vision)?\.exe$' -and $_.ExecutablePath -like "$env:LOCALAPPDATA\Strata\*" -and $alive -notcontains $_.ParentProcessId }) { Stop-Tree $p.ProcessId 'Strata (движок без сервера)' }

@@ -116,6 +116,27 @@ while (Alive) {
       } catch {}
     }
     elseif ($l -match '^\[strata\] thinking budget reached') { Say '  размышление упёрлось в бюджет, модель переходит к ответу' 'Yellow' }
+    # ---- Basalt (profiles *-b): "[server] ..." lines ----
+    elseif ($l -match '^\[server\] loading (model weights|the n-gram table)\D+?([\d.]+)/([\d.]+) GiB') {
+      Status ("  Basalt: загружаю {0}: {1} / {2} GiB" -f $(if ($Matches[1] -like 'model*') { 'веса' } else { 'n-gram таблицу' }), $Matches[2], $Matches[3])
+    }
+    elseif ($l -match '^\[server\] loaded\s+([\d.]+)GiB ([\d.]+)s\s+cuda0=([\d.]+)GiB(?: ram=([\d.]+)GiB)?') {
+      Say ("  Basalt: веса {0} GiB за {1:N0} с (видеокарта {2} GiB, ОЗУ {3} GiB)" -f $Matches[1], [double]$Matches[2], $Matches[3], $(if ($Matches[4]) { $Matches[4] } else { '0' })) 'DarkGray'
+    }
+    elseif ($l -match '^\[server\] weights\s+loaded, ctx=(\d+)') { $ctxMax = [int]$Matches[1]; Say ("  модель загружена (Basalt), контекст {0} ток" -f (N $ctxMax)) 'DarkGray' }
+    elseif ($l -match '^\[server\] s\d+ read\s+pp=(\d+)/(\d+) (\d+)t/s') {
+      Status ("  читаю промпт: {0,3:N0}%  {1} ток · {2:N0} t/s" -f (100 * [double]$Matches[1] / [Math]::Max(1, [double]$Matches[2])), (N $Matches[1]), [double]$Matches[3])
+    }
+    elseif ($l -match '^\[server\] live \| s\d+ tg=(\d+)/\d+ ([\d.]+)t/s') { Status ("  пишу: {0} ток · {1:N1} t/s" -f (N $Matches[1]), [double]$Matches[2]) }
+    elseif ($l -match '^\[server\] s\d+ done\s+pp=(\d+)/\S+\s+(?:([\d.]+)s\s+(\d+)t/s\s+)?.*?tg=(\d+) ([\d.]+)t/s(?: acc=(\d+)%)?.*?hit=([\d.]+)%') {
+      if ($Matches[3] -and [int]$Matches[1] -ge 64) { Say ("  промпт: {0} ток за {1:N1} с ({2:N0} t/s)" -f (N $Matches[1]), [double]$Matches[2], [double]$Matches[3]) 'DarkCyan' }
+      $acc = if ($Matches[6]) { "  · черновики {0}%" -f $Matches[6] } else { '' }
+      Say ("  ответ: {0} ток · {1:N1} t/s{2}  · эксперты в VRAM {3}%" -f (N $Matches[4]), [double]$Matches[5], $acc, $Matches[7]) 'Green'
+      $pct = if ($ctxMax) { ' ({0:N0}%)' -f (100 * [double]$Matches[1] / $ctxMax) } else { '' }
+      Say ("  контекст: {0} / {1} ток{2}" -f (N $Matches[1]), (N $ctxMax), $pct) 'DarkGray'
+    }
+    elseif ($l -match '^\[server\] thinking budget reached') { Say '  размышление упёрлось в бюджет, модель переходит к ответу' 'Yellow' }
+    elseif ($l -match '^\[server\] (error|fatal)') { Say ("  ошибка модели: " + $l.Trim()) 'Red' }
     elseif ($l -match '^\S+ E ' -or $l -match 'CUDA error|out of memory|Traceback|engine (stopped|exited)') { Say ("  ошибка модели: " + $l.Trim()) 'Red' }
   }
 }

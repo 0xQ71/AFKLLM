@@ -559,7 +559,7 @@ async function serve(): Promise<void> {
       const ps1 = join(__dirname, '..', '..', 'scripts', 'harness.ps1')
       if (!existsSync(ps1)) { log('afk api не запущен, а scripts\\harness.ps1 не найден: запусти модель сам'); return }
       log('afk api не запущен: запускаю модель (scripts\\harness.ps1 -NoHarness)')
-      const c = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-NoHarness'], { detached: true, stdio: 'ignore', windowsHide: true })
+      const c = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-NoHarness', '-NoAsk'], { detached: true, stdio: 'ignore', windowsHide: true })
       c.unref()
     })().finally(() => { setTimeout(() => { starting = null }, 120_000) })
   }

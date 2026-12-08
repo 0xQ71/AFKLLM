@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { changedFiles, checkFile, conflictMarkers, guardCommand, jsonError, matchTool, parseHooks, runHook, toastScript } from './index.js'
+import { changedFiles, checkFile, conflictMarkers, guardCommand, jsonError, looksDenied, matchTool, parseHooks, runHook, sandboxAcl, toastScript, workspaceWriteSid } from './index.js'
 
 const tmp = join(fileURLToPath(new URL('.', import.meta.url)), '.tmp-test')
 
@@ -100,4 +100,22 @@ test('toast script escapes text', () => {
   const s = toastScript('com.deepseek.dsh', "Готово <b> & 'x'", 'тело')
   assert.match(s, /&lt;b&gt; &amp; &apos;x&apos;/)
   assert.match(s, /CreateToastNotifier\('com\.deepseek\.dsh'\)/)
+})
+
+test('sandbox heal: the workspace SID matches the Harness sandbox, denials are recognised', () => {
+  // seen on C:\Projects\test, granted by DeepSeek Harness 0.2.3-alpha.3 itself
+  assert.equal(workspaceWriteSid(String.raw`C:\Projects\test`), 'S-1-4-768692061-831549313')
+  for (const t of [String.raw`Set-Content : Отказано в доступе по пути "C:\x"`, 'Access is denied.', 'PermissionError: [Errno 13]',
+    String.raw`error while writing Calculator: C:\x\Calculator.class`, 'EPERM: operation not permitted']) assert.ok(looksDenied(t), t)
+  for (const t of ['ok', 'Compilation succeeded', '']) assert.ok(!looksDenied(t), t)
+})
+
+test('sandbox heal restores the grant on a re-created folder', { skip: process.platform !== 'win32' }, async () => {
+  const dir = join(tmp, 'ws-heal')
+  rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true })
+  assert.match((await sandboxAcl(dir, { check: true })).detail, /^missing: allow,deny,label$/)
+  assert.equal((await sandboxAcl(dir)).status, 'repaired')
+  assert.equal((await sandboxAcl(dir, { check: true })).status, 'ok')
+  assert.equal((await sandboxAcl(dir)).status, 'ok')
+  rmSync(dir, { recursive: true, force: true })
 })

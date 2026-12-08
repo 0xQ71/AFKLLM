@@ -130,6 +130,29 @@
               supportsDeveloperRole: false
               supportsStrictMode: false
               maxTokensField: max_tokens
+          # Qwen4-35B-A3B NVFP4 on Basalt 0.7.1 (2026-12-08): 190 t/s, 4500-7200 t/s prompt, 145 t/s at 126K, 117 at 440K; 512K window
+          - id: q4-b
+            name: Qwen4-35B-A3B · 512K · Basalt (q4-b)
+            contextWindow: 524288
+            # one step = up to 32K thinking + the answer / tool call
+            maxTokens: 40960
+            input: [text, image]
+            # Qwen4's template takes xhigh / high / low / off (afk api maps medium to high as well)
+            reasoningEfforts:
+              low: low
+              medium: high
+              high: xhigh
+            compat:
+              thinkingFormat: chat-template
+              chatTemplateKwargs:
+                enable_thinking: true
+                preserve_thinking: true
+                reasoning_effort:
+                  $var: thinking.effort
+              supportsReasoningEffort: false
+              supportsDeveloperRole: false
+              supportsStrictMode: false
+              maxTokensField: max_tokens
 
 - id: agent-default-model
   name: "@deepseek-ai/dsh-agent-default-model"
@@ -271,6 +294,13 @@
                   retainTokens: 16384
                   # the summary request also thinks (up to 16K, llama --reasoning-budget): room for both
                   maxTokens: 24576
+                  # q4-b (512K window): compact at 0.8 W = ~420K (measured 2026-12-08: 117 t/s and recall at 440K; a 404K chat
+                  # with a 50K subagent beside it keeps its cache; an /image swap restores the chat from Basalt's disk tier in
+                  # ~4 s). Past ~600K the KV pool pushes experts out of VRAM, so no later than this.
+                  modelPolicies:
+                    - provider: afkllm
+                      model: q4-b
+                      thresholdRatio: 0.8
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
@@ -482,7 +512,8 @@
 # Hooks like Claude Code (D:\CocosLoc\AFKLLM\harness\dsh-hooks-afkllm, linked): a guard against destructive
 # commands, a syntax check after every edit, a check before the turn ends (sends the agent back to broken files or a
 # failing Stop hook), a Windows notification after a long turn, and your own commands from ~/.dsh/hooks.json and
-# <project>/.dsh/hooks.json (the project file runs only after /hooks trust). /hooks shows the state.
+# <project>/.dsh/hooks.json (the project file runs only after /hooks trust), and a heal for the Windows command
+# sandbox: a project folder re-created while the app runs gets its write permission back (sandboxHeal). /hooks shows the state.
 - insert:
     - id: hooks-afkllm
       name: dsh-hooks-afkllm
@@ -492,6 +523,7 @@
         stopCheck: true
         stopMaxContinues: 3
         notify: { minSeconds: 60 }
+        sandboxHeal: true
         # checkers: { ".gd": "godot --headless --check-only --script {file}" }
 
 # No telemetry: nothing leaves the PC. Product usage events and the session upload that

@@ -15,14 +15,15 @@ import { existsSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { Agent } from '../core/agent'
 import { LlmClient } from '../core/llm'
-import { CONFIG_DIR, defaultProfileName, ensureServer, lanIPv4, loadConfig, profileForModel, profiles, startLanProxy, type ModelProfile, type RunningServer } from '../core/server'
+import { CONFIG_DIR, defaultProfileName, ensureServer, lanIPv4, lastModel, loadConfig, profileForModel, profiles, rememberModel, startLanProxy, type ModelProfile, type RunningServer } from '../core/server'
 import { imageGenMissing } from '../core/imagegen'
 import { mcpRoute, searchRoute } from '../core/harness'
 import { TranslatorWorker, translateRoutes, translatorMissing } from '../core/translate'
 import { dangerousFolder, isDirectory } from '../core/workspace'
 import { createInterface as createLineReader } from 'node:readline/promises'
-import { GpuSwap, killListener, waitDown } from '../core/swap'
+import { GpuSwap, killListener, releaseServer, waitDown } from '../core/swap'
 import { strataMissing } from '../core/strata'
+import { basaltMissing, basaltUnload } from '../core/basalt'
 import { remoteMain } from '../core/remote'
 import type { GenerateImageRequest, GenerateImageResult } from '../core/tools'
 import { PERMISSION_MODES, type AgentEvent, type PermissionDecision, type PermissionMode } from '../core/types'
@@ -186,9 +187,7 @@ function imageGen(a: Args, conn: { llm: LlmClient; profile?: ModelProfile; serve
     stopLlm: async () => {
       const s = conn.server
       if (!s) return
-      if (s.reused) killListener(Number(new URL(s.url).port))
-      else s.stop()
-      await waitDown(s.url)
+      await releaseServer(s)
     },
     // the profile loaded now: `afk api` may have switched it since start (conn.ctx: the --ctx override, if still valid)
     startLlm: async () => { conn.server = await ensureServer(conn.profile!, loadConfig(), { port, ctx: 'ctx' in conn ? conn.ctx : a.ctx, detached: conn.detached }) },
@@ -200,14 +199,15 @@ function imageGen(a: Args, conn: { llm: LlmClient; profile?: ModelProfile; serve
   }
 }
 
-/** The model file is there (and for a Strata profile: Strata is installed and its preset set up). */
+/** The model file is there (and for a Strata / Basalt profile: the engine is installed and set up). */
 function profileReady(p: ModelProfile): boolean {
-  return existsSync(p.model) && (!p.strata || !strataMissing(p.strata))
+  return existsSync(p.model) && (!p.strata || !strataMissing(p.strata)) && (!p.basalt || !basaltMissing(p.basalt))
 }
 
-/** A profile sees images when llama-server is started with a multimodal projector (Strata: its picture reader). */
+/** A profile sees images when llama-server is started with a multimodal projector (Strata: its picture reader;
+ * Basalt: --vision on). */
 function hasVision(p?: ModelProfile): boolean {
-  return !!p?.args?.mmproj || (!!p?.strata && (p.strata.config as { vision?: unknown } | undefined)?.vision !== false) || process.env.AFK_VISION === '1'
+  return !!p?.args?.mmproj || (!!p?.basalt?.args?.vision && p.basalt.args.vision !== 'off') || (!!p?.strata && (p.strata.config as { vision?: unknown } | undefined)?.vision !== false) || process.env.AFK_VISION === '1'
 }
 
 // ---------------------------------------------------------------- print mode
@@ -355,15 +355,19 @@ async function serveApi(a: Args): Promise<number> {
   const conn: { llm: LlmClient; profile?: ModelProfile; server?: RunningServer; ctx?: number; detached?: boolean } = { llm: new LlmClient(server.url), profile, server, ctx: a.ctx, detached: server.reused }
   const all = profiles(cfg)
   let current = profileName(a, cfg)
+  if (all[current]) rememberModel(current)
 
-  // One GPU: image generation and model switches take turns; chat requests wait at the gate meanwhile.
+  // One GPU: image generation and model switches take turns; chat requests wait at the gate meanwhile, and the
+  // answers already being written (a subagent's, another chat's) are finished first: unloading the model would cut
+  // them off (502). waitIdle = the proxy's idle(), set once it is up.
   let gate: Promise<void> | null = null
   let lock: Promise<unknown> = Promise.resolve()
+  let waitIdle = (_ms: number): Promise<void> => Promise.resolve()
   const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = lock.then(async () => {
       let open!: () => void
       gate = new Promise<void>((r) => { open = r })
-      try { return await fn() } finally { endStatus(); gate = null; open() }
+      try { await waitIdle(600_000); return await fn() } finally { endStatus(); gate = null; open() }
     })
     lock = run.catch(() => {})
     return run
@@ -378,16 +382,13 @@ async function serveApi(a: Args): Promise<number> {
       const next = all[want]
       line(`model: ${current} → ${want} (${next.label})`)
       const s = conn.server
-      if (s) {
-        if (s.reused) killListener(Number(new URL(s.url).port))
-        else s.stop()
-        await waitDown(s.url)
-      }
+      if (s) await releaseServer(s)
       conn.server = await ensureServer(next, cfg, { port: port + 1, onProgress: status, detached: conn.detached })
       conn.llm = new LlmClient(conn.server.url)
       conn.profile = next
       conn.ctx = undefined
       current = want
+      rememberModel(want)
       endStatus()
       line(`model ready: ${want} · ${next.label}`)
     })
@@ -415,6 +416,7 @@ async function serveApi(a: Args): Promise<number> {
     listenHost: a.lan ? '0.0.0.0' : '127.0.0.1', listenPort: port, upstreamPort: port + 1,
     sampling: () => conn.profile?.sampling,
     effortBudgets: () => conn.profile?.effortBudgets,
+    efforts: () => conn.profile?.efforts,
     gate: () => gate ?? Promise.resolve(),
     onChat,
     routes: {
@@ -430,6 +432,7 @@ async function serveApi(a: Args): Promise<number> {
       },
     },
   })
+  waitIdle = proxy.idle
   const model = (await openaiModelId(server.url)) || profile.model.split(/[\\/]/).pop() || profile.label
   const ips = lanIPv4()
   const missing = imageGenMissing()
@@ -470,6 +473,14 @@ async function serveApi(a: Args): Promise<number> {
     process.on('SIGTERM', () => resolve())
     process.on('SIGHUP', () => resolve())
   })
+  // Basalt: save its conversations to disk before the 'exit' handler kills it (basaltUnload; a few seconds). Ctrl+C or
+  // closing this window reaches Basalt's engine as well (same console) and ends it before it can save: the chat then
+  // comes back from an older point. afk-stop and Harness's own close unload it first, so they keep the latest turns.
+  // (A separate process group was tried: it opened a console window for Basalt's Python and left it orphaned.)
+  const last = conn.server
+  if (last && !last.reused && !a.keepServer && !conn.detached && conn.profile?.basalt) {
+    if (!(await basaltUnload(last.url, 20_000))) await last.waitExit?.(15_000)
+  }
   return 0
 }
 
@@ -527,7 +538,8 @@ async function main(): Promise<number> {
     const cfg = loadConfig()
     const all = profiles(cfg)
     const def = defaultProfileName(cfg)
-    const rows = Object.entries(all).map(([name, p]) => ({ name, label: p.label, ctx: p.ctx, model: p.model, engine: p.strata ? 'strata' : 'llama', available: profileReady(p), default: name === def }))
+    const last = lastModel()
+    const rows = Object.entries(all).map(([name, p]) => ({ name, label: p.label, ctx: p.ctx, model: p.model, engine: p.basalt ? 'basalt' : p.strata ? 'strata' : 'llama', available: profileReady(p), default: name === def, last: name === last }))
     if (a.json) process.stdout.write(JSON.stringify(rows) + '\n')
     else for (const r of rows) process.stdout.write(`${r.default ? '*' : ' '} ${r.name.padEnd(12)} ${r.label}${r.available ? '' : '  (file missing)'}\n`)
     return 0

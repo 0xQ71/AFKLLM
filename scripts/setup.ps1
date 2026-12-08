@@ -1,6 +1,7 @@
 ﻿# AFKLLM: prepare this PC in one go. Checks the hardware, recommends the model, downloads and sets it up, installs the
 # DeepSeek Harness profile and puts the shortcuts on the desktop. Safe to run again: done steps are skipped.
 #   scripts\setup.cmd                 recommended model for this PC (asks before big downloads and installs)
+#   scripts\setup.cmd -Model q4-b     Qwen4-35B-A3B NVFP4 on Basalt (RTX 50xx 16 GB + 64 GB RAM): ~34 GB download
 #   scripts\setup.cmd -Model flash    Qwen3.8-Flash-Next on Strata (64 GB RAM): ~72 GB download
 #   scripts\setup.cmd -Model q38      Qwen3.8 27B on the GPU (16 GB VRAM): see README "Рекомендуемая модель"
 #   scripts\setup.cmd -Yes            no questions
@@ -24,16 +25,19 @@ Step 'Железо'
 $os = Get-CimInstance Win32_OperatingSystem
 $ramGb = [math]::Round($os.TotalVisibleMemorySize / 1MB)
 $commitGb = [math]::Round($os.TotalVirtualMemorySize / 1MB)
-$vramMb = 0; $gpu = ''
+$vramMb = 0; $gpu = ''; $cap = 0.0
 try {
-  $line = (& nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits | Select-Object -First 1)
-  $gpu, $vram = $line -split ',\s*'; $vramMb = [int]$vram
+  $line = (& nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv,noheader,nounits | Select-Object -First 1)
+  $gpu, $vram, $cc = $line -split ',\s*'; $vramMb = [int]$vram
+  $cap = [double]::Parse($cc, [Globalization.CultureInfo]::InvariantCulture)
 } catch {}
 Write-Host ("  ОЗУ {0} ГБ, лимит выделения (ОЗУ + подкачка) {1} ГБ, видеокарта: {2}" -f $ramGb, $commitGb, $(if ($gpu) { "$gpu, $([math]::Round($vramMb / 1024)) ГБ" } else { 'NVIDIA не найдена' }))
 if (-not $gpu) { throw 'Нужна видеокарта NVIDIA (CUDA): обе модели работают на ней.' }
 
-$rec = if ($ramGb -ge 60 -and $vramMb -ge 11000) { 'flash' } elseif ($vramMb -ge 15000) { 'q38' } else { '' }
+$blackwell = $cap -ge 12.0
+$rec = if ($blackwell -and $ramGb -ge 60 -and $vramMb -ge 15000) { 'q4-b' } elseif ($ramGb -ge 60 -and $vramMb -ge 11000) { 'flash' } elseif ($vramMb -ge 15000) { 'q38' } else { '' }
 switch ($rec) {
+  'q4-b' { Ok 'рекомендую q4-b: Qwen4-35B-A3B NVFP4 на Basalt, контекст 512K, ~190 т/с; второй профиль flash (Strata) можно поставить потом' }
   'flash' { Ok 'рекомендую flash: Qwen3.8-Flash-Next на Strata, контекст 256K, самая сильная и быстрая модель для этого ПК' }
   'q38' { Ok 'рекомендую q38: Qwen3.8 27B целиком на видеокарте, контекст 104K (для flash нужно 64 ГБ ОЗУ)' }
   default { Warn 'для готовых профилей нужно 16 ГБ видеопамяти (или 12+ ГБ и 64 ГБ ОЗУ для flash); свой профиль — в ~/.afkllm/cli.json' }
@@ -42,7 +46,14 @@ if (-not $Model) { $Model = $rec }
 if (-not $Model) { exit 1 }
 
 # ---------------------------------------------------------------- 2. the model
-if ($Model -eq 'flash') {
+if ($Model -eq 'q4-b') {
+  Step 'Модель q4-b (Qwen4-35B-A3B NVFP4 на Basalt, ~34 ГБ)'
+  if (-not $blackwell) { throw "Basalt работает только на Blackwell (RTX 50xx), у этой видеокарты compute capability ${cap}: возьмите -Model flash" }
+  if ($ramGb -lt 60) { Warn "у этого ПК $ramGb ГБ ОЗУ, q4-b проверен на 64 ГБ (сервер держит ~32 ГБ: эксперты и n-gram таблица)" }
+  if (-not (Ask 'Поставить Basalt (C:\Tools\basalt, без прав администратора) и скачать пак Qwen4 (~34 ГБ)?')) { throw 'без Basalt профиль q4-b не запустится' }
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\basalt-setup.ps1') -ModelsDir $ModelsDir
+  if ($LASTEXITCODE) { throw 'basalt-setup не удался (запустите setup ещё раз: готовое пропустится)' }
+} elseif ($Model -eq 'flash') {
   Step 'Модель flash (Qwen3.8-Flash-Next IQ3_XXS, ~72 ГБ)'
   if ($ramGb -lt 60) { Warn "у этого ПК $ramGb ГБ ОЗУ, flash рассчитан на 64 ГБ: загрузится, но может не хватить памяти" }
   if ($commitGb -lt 96) {

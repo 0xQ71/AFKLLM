@@ -1,16 +1,17 @@
 // Starts (or reuses) a llama-server for a model profile. Profiles are tuned on the stage-0 bench
 // (scripts/stage0/bench.py, RTX 5060 Ti 16 GB) and can be overridden in ~/.afkllm/cli.json:
 //   { "llamaServer": "C:\\Models\\llama.cpp\\b12063\\llama-server.exe",
-//     "defaultProfile": "q38",   (unset: flash with 64 GB RAM and Strata set up, else q38 — defaultProfileName)
+//     "defaultProfile": "q38",   (unset: q4-b with Basalt set up, flash with 64 GB RAM and Strata, else q38 — defaultProfileName)
 //     "profiles": { "mine": { "model": "D:\\x.gguf", "ctx": 65536, "args": { "n-gpu-layers": "99" } } } }
 import { createHash } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { homedir, networkInterfaces, totalmem } from 'node:os'
 import { join } from 'node:path'
 import type { Sampling } from './llm'
 import { strataCommand, strataMissing, strataModelName, type StrataSpec } from './strata'
+import { basaltCommand, basaltMissing, basaltModelName, type BasaltSpec } from './basalt'
 
 export interface ModelProfile {
   label: string
@@ -21,15 +22,26 @@ export interface ModelProfile {
   thinking?: boolean
   /** set: the model runs on the Strata engine (strata.ts) instead of llama-server; `args` are then unused */
   strata?: StrataSpec
+  /** set: the model runs on the Basalt engine (basalt.ts) instead of llama-server; `args` are then unused */
+  basalt?: BasaltSpec
   /**
    * Thinking budget (tokens) the proxy adds to a chat request at a lower effort that names none of its own: the
    * template's low / medium are only a hint and do not make the thinking reliably shorter. Strata closes the thinking
    * at the budget (wrap-up, </think>, the answer). high / xhigh keep the engine's own ceiling.
    */
   effortBudgets?: Partial<Record<'low' | 'medium', number>>
+  /**
+   * Client effort -> the template's, for a model whose levels are not Qwen3.8's (xhigh / medium / low): Qwen4 takes
+   * xhigh / high / low / off. Unset: mapReasoningEffort's Qwen3.8 table.
+   */
+  efforts?: Record<string, string>
 }
 
 const MODELS = process.env.AFK_MODELS_DIR || 'C:\\Models'
+/** Qwen4's template levels (xhigh / high / low / off) for the client's */
+const QWEN4_EFFORTS: Record<string, string> = {
+  xhigh: 'xhigh', max: 'xhigh', high: 'high', medium: 'high', low: 'low', minimal: 'low', none: 'off', off: 'off',
+}
 const QWEN_CODE: Sampling = { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0 }
 
 export const BUILTIN_PROFILES: Record<string, ModelProfile> = {
@@ -167,6 +179,34 @@ export const BUILTIN_PROFILES: Record<string, ModelProfile> = {
     // Harness: low = screenshots and session titles; medium = a capped agent step (steps use 0.1-2.4K).
     effortBudgets: { low: 2048, medium: 4096 },
   },
+  // ---- Basalt (basalt.ts): Qwen4 from Basalt's own pack (2026-12-08; Flash-Next stays on Strata: on Basalt 48-50 t/s here) ----
+  // Packs in C:\Models next to the GGUFs (models are never run from another disk); the n-gram table is read from RAM
+  // (--ple-io ram), the experts that do not fit in VRAM stay in RAM. Effort, sampling and the 32K thinking ceiling as on Strata.
+  // Qwen4-35B-A3B: the official BF16 checkpoint, experts NVFP4, MTP + DFlash 2 drafters in the pack. Its template
+  // takes xhigh / high / low / off (the Harness sends low / high / xhigh). Native window 1M; KV stays in VRAM (elastic:
+  // it takes cells from the expert cache as a chat grows). Measured 2026-12-08 on 16 GB: 512K keeps 195-210 t/s short,
+  // 6255 t/s prompt + 117 t/s at 440K with recall; 1M at 834K fell to 1648 / 66 t/s (experts evicted) and lost recall.
+  'q4-b': {
+    label: 'Qwen4-35B-A3B NVFP4 (Basalt) @512K',
+    model: join(MODELS, 'jesdga__Qwen4-35B-A3B-Basalt', 'Qwen4-35B-A3B-NVFP4.basalt'),
+    ctx: 524288,
+    args: {},
+    basalt: {
+      pack: join(MODELS, 'jesdga__Qwen4-35B-A3B-Basalt', 'Qwen4-35B-A3B-NVFP4.basalt'),
+      args: {
+        kv: 'int8', 'ple-io': 'ram', vision: 'dynamic', 'max-running': '2', 'reasoning-budget-tokens': '32768',
+        // conversations parked in RAM (a subagent takes the other slot) and on disk: afk unloads Basalt gracefully
+        // (basaltUnload) before an /image swap, a model switch or exit, and the next start restores the chat
+        // (195K tokens: 3.8 s instead of a 29 s re-read; ~11 KB a token on disk)
+        'conversation-cache-mib': '4096', 'conversation-cache-disk-mib': '12288',
+        'conversation-cache-dir': join(MODELS, '_kv', 'basalt'),
+      },
+    },
+    // the model card's thinking sampling
+    sampling: { temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0 },
+    efforts: QWEN4_EFFORTS,
+    effortBudgets: { low: 2048 },
+  },
 }
 
 const COMMON_ARGS: Record<string, string | null> = {
@@ -202,6 +242,16 @@ export interface CliConfig {
 }
 
 export const CONFIG_DIR = join(homedir(), '.afkllm')
+/** The profile `afk api` loaded last (at start or on a switch): the launcher's default choice (scripts\harness.ps1). */
+const LAST_MODEL_FILE = join(CONFIG_DIR, 'last-model')
+
+export function rememberModel(name: string): void {
+  try { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(LAST_MODEL_FILE, name + '\n') } catch { /* only a default */ }
+}
+
+export function lastModel(): string | undefined {
+  try { return readFileSync(LAST_MODEL_FILE, 'utf8').trim() || undefined } catch { return undefined }
+}
 
 export function loadConfig(): CliConfig {
   const p = join(CONFIG_DIR, 'cli.json')
@@ -213,12 +263,17 @@ export const FLASH_MIN_RAM_GB = 60
 
 /**
  * The profile used when none is named: `defaultProfile` from cli.json, else the best one this PC can run —
- * `flash` (Qwen3.8-Flash-Next on Strata, 256K) with 60+ GB of RAM once Strata and its preset are set up
- * (scripts\setup.cmd), otherwise `q38` (the 27B, fully on a 16 GB GPU).
+ * `q4-b` (Qwen4-35B-A3B on Basalt, 256K) once Basalt and its pack are there (A/B 2026-12-08: 2-4x Strata's speed,
+ * code / screenshots / agent tasks as good or better than Flash-Next), then `flash` (Qwen3.8-Flash-Next on Strata,
+ * 256K) with 60+ GB of RAM once Strata and its preset are set up (scripts\setup.cmd), otherwise `q38` (the 27B, fully
+ * on a 16 GB GPU).
  */
 export function defaultProfileName(cfg: CliConfig = loadConfig()): string {
   if (cfg.defaultProfile) return cfg.defaultProfile
-  const flash = profiles(cfg).flash
+  const all = profiles(cfg)
+  const q4b = all['q4-b']
+  if (q4b?.basalt && existsSync(q4b.model) && !basaltMissing(q4b.basalt)) return 'q4-b'
+  const flash = all.flash
   const ramGb = totalmem() / 1024 ** 3
   if (flash?.strata && ramGb >= FLASH_MIN_RAM_GB - 4 && existsSync(flash.model) && !strataMissing(flash.strata)) return 'flash'
   return 'q38'
@@ -291,6 +346,7 @@ async function servedModel(url: string): Promise<string> {
   try {
     const h = (await (await fetch(`${url}/health`, { signal: AbortSignal.timeout(2000) })).json().catch(() => ({}))) as any
     if (h?.service === 'strata') return `strata:${h.model ?? ''}`
+    if (h?.service === 'basalt') return `basalt:${h.model ?? ''}`
     const r = await fetch(`${url}/props`, { signal: AbortSignal.timeout(2000) })
     const j = (await r.json()) as any
     return String(j?.model_path ?? '')
@@ -301,6 +357,7 @@ async function servedModel(url: string): Promise<string> {
 
 /** servedModel's value for a profile. */
 function servedId(profile: ModelProfile): string {
+  if (profile.basalt) return `basalt:${basaltModelName(profile.basalt)}`
   return profile.strata ? `strata:${strataModelName(profile.strata)}` : profile.model
 }
 
@@ -309,6 +366,8 @@ export interface RunningServer {
   reused: boolean
   logPath?: string
   stop: () => void
+  /** resolves true when the spawned process has ended by itself within `ms` (false: still running, or not ours) */
+  waitExit?: (ms: number) => Promise<boolean>
 }
 
 /**
@@ -335,16 +394,21 @@ export async function ensureServer(profile: ModelProfile, cfg: CliConfig, opts: 
     }
     return { url, reused: true, stop: () => {} }
   }
-  if (!existsSync(profile.model)) throw new Error(`model file not found: ${profile.model}`)
+  if (!profile.basalt && !existsSync(profile.model)) throw new Error(`model file not found: ${profile.model}`)
   const logDir = join(CONFIG_DIR, 'logs')
   mkdirSync(logDir, { recursive: true })
   mkdirSync(join(MODELS, '_kv'), { recursive: true })
   const logPath = join(logDir, `llama-server-${port}.log`)
-  const name = profile.strata ? 'Strata' : 'llama-server'
+  const name = profile.basalt ? 'Basalt' : profile.strata ? 'Strata' : 'llama-server'
 
   let exe: string, args: string[], cwd: string
   let env: NodeJS.ProcessEnv | undefined
-  if (profile.strata) {
+  if (profile.basalt) {
+    const missing = basaltMissing(profile.basalt)
+    if (missing) throw new Error(missing)
+    ;({ exe, args, cwd } = basaltCommand(profile.basalt, { port, host, ctx: opts.ctx ?? profile.ctx }))
+    env = { ...process.env, ...(profile.basalt.env ?? {}), PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' }
+  } else if (profile.strata) {
     const missing = strataMissing(profile.strata)
     if (missing) throw new Error(missing)
     ;({ exe, args, cwd } = strataCommand(profile.strata, { port, host, ctx: opts.ctx ?? profile.ctx, configDir: join(CONFIG_DIR, 'strata'), logDir }))
@@ -371,7 +435,8 @@ export async function ensureServer(profile: ModelProfile, cfg: CliConfig, opts: 
   closeSync(fd)
   if (opts.detached) child.unref()
   let exited: number | null | undefined
-  child.on('exit', (c) => { exited = c })
+  const gone = new Promise<void>((r) => child.on('exit', (c) => { exited = c; r() }))
+  const waitExit = (ms: number) => Promise.race([gone.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms).unref())])
   const stop = () => {
     if (exited === undefined && child.pid) {
       if (process.platform === 'win32') spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
@@ -383,7 +448,7 @@ export async function ensureServer(profile: ModelProfile, cfg: CliConfig, opts: 
   while (Date.now() - t0 < 600_000) {
     if (opts.signal?.aborted) { stop(); throw new Error('aborted') }
     if (exited !== undefined) throw new Error(`${name} exited with code ${exited} while loading; see ${logPath}`)
-    if (await health(url)) return { url, reused: false, logPath, stop }
+    if (await health(url)) return { url, reused: false, logPath, stop, waitExit }
     opts.onProgress?.(`loading ${profile.label} · ${Math.round((Date.now() - t0) / 1000)}s`)
     await new Promise((r) => setTimeout(r, 1000))
   }
@@ -391,8 +456,10 @@ export async function ensureServer(profile: ModelProfile, cfg: CliConfig, opts: 
   throw new Error(`${name} did not become ready in 10 min; see ${logPath}`)
 }
 
-/** Qwen3.8's chat template only accepts xhigh, medium, and low. Clients often send OpenAI's "high". */
-export function mapReasoningEffort(level: string): string {
+/** Qwen3.8's chat template only accepts xhigh, medium, and low. Clients often send OpenAI's "high". A profile's own
+ * table (ModelProfile.efforts) wins; a level it does not name passes as sent. */
+export function mapReasoningEffort(level: string, table?: Record<string, string>): string {
+  if (table) return table[level.toLowerCase()] ?? level
   switch (level.toLowerCase()) {
     case 'medium': return 'medium'
     case 'low': case 'minimal': return 'low'
@@ -402,17 +469,17 @@ export function mapReasoningEffort(level: string): string {
 }
 
 /** The effort a chat body asks for (top-level, `reasoning.effort` or the template kwarg), mapped; undefined: none. */
-function bodyEffort(body: Record<string, unknown>): string | undefined {
+function bodyEffort(body: Record<string, unknown>, table?: Record<string, string>): string | undefined {
   const r = body.reasoning, k = body.chat_template_kwargs
   const raw = [body.reasoning_effort, r && typeof r === 'object' ? (r as Record<string, unknown>).effort : undefined,
     k && typeof k === 'object' ? (k as Record<string, unknown>).reasoning_effort : undefined]
     .find((v): v is string => typeof v === 'string' && v.length > 0)
-  return raw === undefined ? undefined : mapReasoningEffort(raw)
+  return raw === undefined ? undefined : mapReasoningEffort(raw, table)
 }
 
-function mapEffortField(value: unknown): { value: string; changed: boolean } | undefined {
+function mapEffortField(value: unknown, table?: Record<string, string>): { value: string; changed: boolean } | undefined {
   if (typeof value !== 'string' || !value) return undefined
-  const mapped = mapReasoningEffort(value)
+  const mapped = mapReasoningEffort(value, table)
   return { value: mapped, changed: mapped !== value }
 }
 
@@ -422,7 +489,7 @@ function mapEffortField(value: unknown): { value: string; changed: boolean } | u
  * harness clients send none, and llama-server's own defaults (temp 0.8, top_k 40, min_p 0.05) are worse for code.
  */
 export function rewriteChatBody(raw: Buffer, contentType?: string, sampling?: Sampling,
-  effortBudgets?: ModelProfile['effortBudgets']): Buffer {
+  effortBudgets?: ModelProfile['effortBudgets'], efforts?: ModelProfile['efforts']): Buffer {
   if (contentType && !contentType.toLowerCase().includes('json')) return raw
   if (!raw.length) return raw
   const text = raw.toString('utf8')
@@ -432,23 +499,23 @@ export function rewriteChatBody(raw: Buffer, contentType?: string, sampling?: Sa
   try { body = JSON.parse(text) as Record<string, unknown> } catch { return raw }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return raw
   let changed = false
-  const top = mapEffortField(body.reasoning_effort)
+  const top = mapEffortField(body.reasoning_effort, efforts)
   if (top?.changed) { body.reasoning_effort = top.value; changed = true }
   const reasoning = body.reasoning
   if (reasoning && typeof reasoning === 'object') {
-    const effort = mapEffortField((reasoning as Record<string, unknown>).effort)
+    const effort = mapEffortField((reasoning as Record<string, unknown>).effort, efforts)
     if (effort?.changed) { (reasoning as Record<string, unknown>).effort = effort.value; changed = true }
   }
   const kwargs = body.chat_template_kwargs
   if (kwargs && typeof kwargs === 'object') {
-    const effort = mapEffortField((kwargs as Record<string, unknown>).reasoning_effort)
+    const effort = mapEffortField((kwargs as Record<string, unknown>).reasoning_effort, efforts)
     if (effort?.changed) { (kwargs as Record<string, unknown>).reasoning_effort = effort.value; changed = true }
   }
   if (Array.isArray(body.messages)) {
     for (const [k, v] of fill) {
       if (body[k] === undefined || body[k] === null) { body[k] = v; changed = true }
     }
-    const effort = bodyEffort(body)
+    const effort = bodyEffort(body, efforts)
     const budget = effort === 'low' || effort === 'medium' ? effortBudgets?.[effort] : undefined
     if (budget && body.reasoning_budget_tokens == null && body.thinking_budget_tokens == null) {
       body.reasoning_budget_tokens = budget
@@ -543,6 +610,12 @@ export function profileForModel(model: string | undefined, all: Record<string, M
 export interface LanProxy {
   port: number
   stop: () => void
+  /**
+   * Resolves when no request is running on the model server any more (or after `ms`): an image swap or a model switch
+   * waits for it, so it does not cut off an answer being written (a subagent's, a second chat's). Requests that arrive
+   * meanwhile wait at the gate and do not count.
+   */
+  idle: (ms: number) => Promise<void>
 }
 
 /** A path the proxy answers itself instead of forwarding to llama-server (e.g. /mcp). Gets the whole body. */
@@ -556,6 +629,8 @@ export interface LanProxyOptions {
   sampling?: Sampling | (() => Sampling | undefined)
   /** thinking budgets for low / medium effort (ModelProfile.effortBudgets), read per request like `sampling` */
   effortBudgets?: () => ModelProfile['effortBudgets']
+  /** the profile's effort table (ModelProfile.efforts), read per request */
+  efforts?: () => ModelProfile['efforts']
   /**
    * Called for each chat request with its `model` field once the gate is open, before the request is forwarded:
    * `afk api` loads the profile the client asked for here (the request waits). A throw answers 503.
@@ -595,7 +670,7 @@ export function startLanProxy(opts: LanProxyOptions): Promise<LanProxy> {
         await gate()
         if (opts.onChat) await opts.onChat(chatModel(body))
         const sampling = typeof opts.sampling === 'function' ? opts.sampling() : opts.sampling
-        const out = rewriteChatBody(body, req.headers['content-type'], sampling, opts.effortBudgets?.())
+        const out = rewriteChatBody(body, req.headers['content-type'], sampling, opts.effortBudgets?.(), opts.efforts?.())
         forwardToLlama(req, res, await webpToPng(out).catch(() => out), opts.upstreamPort)
       })().catch((e) => {
         if (!res.headersSent) res.writeHead(503, { 'content-type': 'application/json' })
@@ -617,12 +692,26 @@ export function startLanProxy(opts: LanProxyOptions): Promise<LanProxy> {
       server.removeListener('error', fail)
       const addr = server.address()
       const port = addr && typeof addr === 'object' ? addr.port : opts.listenPort
-      resolve({ port, stop: () => { server.closeAllConnections?.(); server.close() } })
+      resolve({ port, stop: () => { server.closeAllConnections?.(); server.close() }, idle })
     })
   })
 }
 
+/** requests forwarded to the model server and not finished yet (LanProxy.idle) */
+let inFlight = 0
+const idleWaiters = new Set<() => void>()
+function idle(ms: number): Promise<void> {
+  if (!inFlight) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const done = () => { clearTimeout(t); idleWaiters.delete(done); resolve() }
+    const t = setTimeout(done, ms)
+    idleWaiters.add(done)
+  })
+}
+
 function forwardToLlama(req: IncomingMessage, res: ServerResponse, body: Buffer, upstreamPort: number): void {
+  inFlight++
+  res.once('close', () => { if (--inFlight === 0) for (const w of [...idleWaiters]) w() })
   const headers: Record<string, string | string[] | undefined> = { ...req.headers, host: `127.0.0.1:${upstreamPort}` }
   delete headers['transfer-encoding']
   headers['content-length'] = String(body.length)

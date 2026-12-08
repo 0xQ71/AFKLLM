@@ -31,3 +31,22 @@ test('mergeEngineArgs replaces, adds and drops flags', () => {
   const base = ['--pack', 'p', '--spec', '4', '--vision']
   assert.deepEqual(mergeEngineArgs(base, { spec: '6', 'kv-grow': null, vision: '__off__' }), ['--pack', 'p', '--spec', '6', '--kv-grow'])
 })
+
+test('basaltCommand: serve flags, the pack name as the alias, bare flags', async () => {
+  const { basaltCommand, basaltModelName } = await import('../src/core/basalt')
+  const spec = { pack: join('C:', 'Models', 'x', 'Qwen4-35B-A3B-NVFP4.basalt'), args: { kv: 'int8', 'ple-io': 'ram', 'some-switch': null } }
+  assert.equal(basaltModelName(spec), 'Qwen4-35B-A3B-NVFP4')
+  const { args } = basaltCommand(spec, { port: 18301, host: '127.0.0.1', ctx: 262144 })
+  assert.deepEqual(args, ['serve', '--model', spec.pack, '--host', '127.0.0.1', '--port', '18301', '--max-context', '262144',
+    '--alias', 'Qwen4-35B-A3B-NVFP4', '--kv', 'int8', '--ple-io', 'ram', '--some-switch'])
+})
+
+test('rewriteChatBody: a profile effort table (Qwen4) keeps high, maps medium to high', async () => {
+  const { rewriteChatBody, mapReasoningEffort } = await import('../src/core/server')
+  const q4 = { xhigh: 'xhigh', high: 'high', medium: 'high', low: 'low' }
+  assert.equal(mapReasoningEffort('high'), 'xhigh')            // Qwen3.8's table: no high
+  assert.equal(mapReasoningEffort('high', q4), 'high')
+  const body = Buffer.from(JSON.stringify({ messages: [], chat_template_kwargs: { reasoning_effort: 'medium' } }))
+  const out = JSON.parse(rewriteChatBody(body, 'application/json', undefined, undefined, q4).toString())
+  assert.equal(out.chat_template_kwargs.reasoning_effort, 'high')
+})

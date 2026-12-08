@@ -11,6 +11,7 @@
 //   stopCheck  when the agent wants to end its turn: the files it edited this turn are checked again; if one is still
 //              broken, the agent is sent back to fix it (at most stopMaxContinues times per turn).
 //   notify     a Windows notification "DeepSeek Harness: готово" when a turn took at least notify.minSeconds.
+//   sandboxHeal  Windows: give the command sandbox back its write permission on a project folder re-created while the app runs.
 // Your own hooks: ~/.dsh/hooks.json (yours) and <project>/.dsh/hooks.json (runs only after `/hooks trust`, and again
 // after every change of the file), the format of Claude Code's "hooks" section:
 //   { "hooks": { "PreToolUse":  [ { "matcher": "Bash|pwsh", "hooks": [ { "type": "command", "command": "...", "timeout": 30 } ] } ],
@@ -29,9 +30,10 @@
 
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const name = 'hooks-afkllm'
 export const inject = ['tools', 'commands']
@@ -128,7 +130,37 @@ function run(command, args, { cwd, input, timeoutMs = 30000, env, shell = false 
   })
 }
 
-const JSONC_NAME = /^(?:tsconfig.*|jsconfig.*|\.eslintrc|devcontainer|settings|launch|tasks|extensions|keybindings|\.babelrc|deno|biome|\.swcrc)\.json$/i
+// ---------------------------------------------------------------------------------------------- sandbox heal (Windows)
+// The Harness's Windows command sandbox (dsh-sandbox-windows-acl) gives a project folder its write permission once per
+// app run and remembers that by path. When the folder is deleted and made again (or its permissions are reset) while
+// the app runs, the folder still counts as done: every shell command then gets "Access denied" inside the project and
+// the model spends steps on icacls. Heal: before the first shell command in a folder (again when the folder was
+// re-created, i.e. has another birth time) and after a command that hit "access denied", check the three edits the
+// sandbox makes and restore the missing ones (sandbox-acl.ps1: the same SID, access mask and Low label).
+
+/** The sandbox's write SID of a workspace (dsh-sandbox-windows-acl workspaceWriteSid, over the canonical path). */
+export function workspaceWriteSid(root) {
+  const d = createHash('sha256').update(root, 'utf8').digest()
+  return `S-1-4-${(d.readUInt32LE(0) % (2 ** 30 - 1)) + 1}-${(d.readUInt32LE(4) % (2 ** 30 - 1)) + 1}`
+}
+
+const DENIED = /отказано в доступе|access (?:is |was )?denied|unauthorizedaccess|permissionerror|permission denied|\beacces\b|\beperm\b|error while writing/i
+/** A shell result that looks like a file-permission denial. */
+export const looksDenied = (text) => typeof text === 'string' && DENIED.test(text)
+
+const ACL_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'sandbox-acl.ps1')
+
+/** Check the sandbox grant on `root` and restore what is missing: { status: ok | repaired | failed, detail }. */
+export async function sandboxAcl(root, { check = false, timeoutMs = 180000 } = {}) {
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ACL_SCRIPT, '-Path', root, '-Sid', workspaceWriteSid(root)]
+  if (check) args.push('-Check')
+  const r = await run('powershell.exe', args, { timeoutMs })
+  const last = (r.stdout ?? '').trim().split(/\r?\n/).pop() ?? ''
+  const status = /^ok\b/.test(last) ? 'ok' : /^repaired\b/.test(last) ? 'repaired' : 'failed'
+  return { status, detail: last || (r.stderr ?? '').trim().slice(0, 300) || `exit ${r.code}` }
+}
+
+const JSONC_NAME =/^(?:tsconfig.*|jsconfig.*|\.eslintrc|devcontainer|settings|launch|tasks|extensions|keybindings|\.babelrc|deno|biome|\.swcrc)\.json$/i
 
 /** Lines with <<<<<<< / >>>>>>> left from a merge. */
 export function conflictMarkers(text) {
@@ -353,6 +385,22 @@ export function apply(ctx, config = {}) {
   const cwdOf = (agent) => agent?.session?.cwd ?? agent?.session?.header?.cwd ?? process.cwd()
   const isSub = (agent) => agent?.session?.header?.origin === 'subagent'
 
+  // --- sandbox heal (Windows, workspace-write sessions): folder -> birth time already checked in this app run
+  const healOn = process.platform === 'win32' && config.sandboxHeal !== false
+  const healed = new Map()
+  const sandboxMode = new WeakMap()
+  const heal = async (agent, force) => {
+    const mode = sandboxMode.get(agent?.session)
+    if (mode !== undefined && mode !== 'workspace-write') return null
+    let root, birth
+    try { root = realpathSync.native(cwdOf(agent)); birth = statSync(root).birthtimeMs } catch { return null }
+    if (!force && healed.get(root) === birth) return null
+    const r = await sandboxAcl(root)
+    if (r.status !== 'failed') healed.set(root, birth)
+    if (r.status !== 'ok' || force) note({ hook: 'sandbox-heal', tool: '', decision: r.status, reason: `${root}: ${r.detail}` })
+    return r
+  }
+
   // --- PreToolUse: built-in denials are a guard (order-independent, synchronous)
   if (opt.guard) {
     ctx.tools.guard((exec) => {
@@ -377,6 +425,7 @@ export function apply(ctx, config = {}) {
       const g = guardCommand(a.command ?? a.cmd ?? a.script)
       if (g?.kind === 'ask') { mine = { kind: 'ask', reason: `AFKLLM hooks: ${g.reason}`, displayReason: { en: `Hooks: ${g.reason}. Allow?`, ru: `Хуки: ${g.reason}. Разрешить?` } }; note({ hook: 'guard', tool: exec.name, decision: 'ask', reason: g.reason }) }
     }
+    if (healOn && exec.agent && SHELL_TOOLS.has(exec.name)) await heal(exec.agent, false)
     if (exec.agent) {
       const cwd = cwdOf(exec.agent)
       const { active } = loadHooks(cwd)
@@ -424,6 +473,14 @@ export function apply(ctx, config = {}) {
         if (notes.length) note({ hook: 'check', tool: exec.name, decision: 'errors', reason: files.join(', ') })
       }
     }
+    if (healOn && SHELL_TOOLS.has(exec.name)) {
+      const out = (result.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('\n')
+      if (looksDenied(out)) {
+        const r = await heal(exec.agent, true)
+        if (r?.status === 'repaired') extra.push('The command sandbox had lost its write permission on this project folder (the folder was made again while DeepSeek Harness was running). The AFKLLM hooks restored it: run the same command again. There is no need to inspect or change ACLs.')
+        else if (r?.status === 'ok') extra.push('The command sandbox does have its write permission on this project folder, so this denial has another cause: a path outside the project folder (only the project and the private TEMP are writable), a file open in another program, or a read-only file. Do not inspect or change ACLs.')
+      }
+    }
     const { active } = loadHooks(cwd)
     for (const h of active.PostToolUse) {
       if (!matchTool(h.matcher, exec.name)) continue
@@ -443,6 +500,7 @@ export function apply(ctx, config = {}) {
 
   // --- turn bookkeeping + notification
   ctx.on('session/event', (session, event) => {
+    if (event?.type === 'sandbox/mode' && typeof event.data?.mode === 'string') sandboxMode.set(session, event.data.mode)
     if (event?.type === 'turn/start') {
       const s = state(session)
       s.turn = event.data?.turn ?? s.turn + 1; s.edited = new Set(); s.broken = new Map(); s.continues = 0; s.started = event.time ?? Date.now(); s.lastText = ''
@@ -495,7 +553,7 @@ export function apply(ctx, config = {}) {
     const count = (h) => `PreToolUse ${h.PreToolUse.length}, PostToolUse ${h.PostToolUse.length}, Stop ${h.Stop.length}`
     const on = (b) => (b ? 'вкл' : 'выкл')
     const lines = [
-      `Встроенные: защита ${on(opt.guard)}, проверка после правки ${on(opt.check)}, проверка перед концом хода ${on(opt.stopCheck)} (до ${opt.stopMaxContinues} возвратов), уведомление ${opt.notify ? `от ${opt.notify.minSeconds} с` : 'выкл'}.`,
+      `Встроенные: защита ${on(opt.guard)}, проверка после правки ${on(opt.check)}, проверка перед концом хода ${on(opt.stopCheck)} (до ${opt.stopMaxContinues} возвратов), уведомление ${opt.notify ? `от ${opt.notify.minSeconds} с` : 'выкл'}, починка прав песочницы ${on(healOn)}.`,
       `Твои (${join(DSH_HOME, 'hooks.json')}): ${user ? (user.error ? `ошибка: ${user.error}` : count(user.hooks)) : 'файла нет'}.`,
       `Проекта (${join(cwd, '.dsh', 'hooks.json')}): ${project ? (project.error ? `ошибка: ${project.error}` : `${count(project.hooks)}, ${project.trusted ? 'доверен' : 'НЕ доверен — не запускается; посмотри файл и введи /hooks trust'}`) : 'файла нет'}.`,
       `Сейчас работают: ${count(active)}.`,
