@@ -1,8 +1,9 @@
 ﻿# Installs the AFKLLM setup into a DeepSeek Harness profile (default: the desktop app's profile "desktop"):
 #   - harness\dsh-profile\cordis.patch.yml -> <DSH_HOME>\profiles\<profile>\cordis.patch.yml (the old one is kept as .bak-<date>)
-#     provider "afkllm" (afk api on 127.0.0.1:18300, models q38 / q38-128k / q38-160k / flash), presets "AFKLLM" and
-#     "AFKLLM + браузер", compaction for local windows, MCP tools of afk api + Context7, permission preset
-#     workspace-auto, no telemetry
+#     provider "afkllm" (afk api on 127.0.0.1:18300), one agent mode "AFKLLM" (the shipped modes are switched off) with
+#     vision, image generation, search and a real browser, compaction for local windows, MCP tools of afk api +
+#     Context7, full access by default (the hooks guard blocks what is dangerous), no telemetry
+#   - the browser tool: Playwright MCP in <DSH_HOME>\mcp\playwright (npm), driving the installed Microsoft Edge
 #   - the bundles from harness\dsh-profile\bundles.json (reasoning translation, session search, ...) into the profile
 #   - plugins dsh-web-search-afkllm (search card through afk api), dsh-image-afkllm (/image) and dsh-hooks-afkllm
 #     (guard, syntax check after edits, Stop check, notifications, your hooks.json; /hooks) and dsh-screen-afkllm
@@ -63,13 +64,25 @@ foreach ($d in Get-ChildItem (Join-Path $src 'skills') -Directory) {
   if (Test-Path $to) { Write-Host "навык $($d.Name) уже есть, не трогаю" } else { Copy-Item $d.FullName $to -Recurse }
 }
 
-# 5. the key the provider reads
+# 5. the browser of the AFKLLM mode: Playwright MCP (drives the installed Microsoft Edge; no browser download)
+$pw = Join-Path $DshHome 'mcp\playwright'
+if (-not (Test-Path (Join-Path $pw 'node_modules\@playwright\mcp\cli.js'))) {
+  New-Item -ItemType Directory -Force $pw | Out-Null
+  if (-not (Test-Path (Join-Path $pw 'package.json'))) {
+    [IO.File]::WriteAllText((Join-Path $pw 'package.json'), '{"name":"dsh-mcp-playwright","private":true,"dependencies":{"@playwright/mcp":"^0.0.84"}}', $utf8)
+  }
+  Write-Host 'ставлю браузерный инструмент (Playwright MCP)...'
+  & npm.cmd install --prefix $pw --no-audit --no-fund
+  if ($LASTEXITCODE) { Write-Host "Playwright MCP не установился (npm: код $LASTEXITCODE): агент будет работать без браузера" -ForegroundColor Yellow }
+}
+
+# 6. the key the provider reads
 if ([Environment]::GetEnvironmentVariable('AFKLLM_API_KEY', 'User') -ne 'local') {
   [Environment]::SetEnvironmentVariable('AFKLLM_API_KEY', 'local', 'User')
 }
 $env:AFKLLM_API_KEY = 'local'
 
-# 6. the composed profile must load. The desktop profile belongs to the Electron app (dsh refuses to boot it), so a copy
+# 7. the composed profile must load. The desktop profile belongs to the Electron app (dsh refuses to boot it), so a copy
 #    under another name in a throwaway DSH_HOME is composed instead.
 $check = Join-Path $env:TEMP "afkllm-dsh-check-$stamp"
 New-Item -ItemType Directory -Force (Join-Path $check 'profiles') | Out-Null

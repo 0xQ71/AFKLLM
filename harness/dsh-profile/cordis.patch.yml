@@ -199,7 +199,8 @@
       config:
         id: afkllm
         name: AFKLLM
-        description: Local Qwen3.8 (27B or Flash-Next) with vision, image generation and long-session compaction
+        description: Local model with vision, image generation, web search, a real browser and long-session
+          compaction
         order: 0
         plugins:
           - &afk_persona
@@ -395,43 +396,7 @@
             id: tool-plugin-market
             name: '@deepseek-ai/dsh-plugin-market/tools'
             disabled: true
-
-# The same agent plus a browser it drives (Playwright MCP over the installed Microsoft Edge): open the dev server or a
-# web build, click through it, read the console and network, take screenshots. Separate preset because its 25 tools
-# cost ~6K tokens of every prompt; pick "AFKLLM + браузер" for web work.
-- insert:
-    - id: preset-afkllm-web
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: afkllm-web
-        name: AFKLLM + браузер
-        description: The AFKLLM agent plus a real browser (Edge via Playwright MCP) for web apps and HTML5 games
-        order: 1
-        plugins:
-          - *afk_persona
-          - *afk_agent_instructions
-          - *afk_time_context
-          - *afk_tool_bash
-          - *afk_tool_pwsh
-          - *afk_tool_fs
-          - *afk_tool_fs_search
-          - *afk_tool_jobs
-          - *afk_tool_schedule
-          - *afk_skill_filesystem
-          - *afk_tool_skill
-          - *afk_command_goal
-          - *afk_tool_goal
-          - *afk_planning
-          - *afk_compaction
-          - *afk_delegation
-          - *afk_tool_ask_user
-          - *afk_tool_todo
-          - *afk_tool_web
-          - *afk_present
-          - *afk_mcp_afkllm
-          - *afk_mcp_context7
-          - *afk_tool_plugin_manager
-          - *afk_tool_plugin_market
+          # a real browser (Edge via Playwright MCP): the agent opens it by itself when a task needs one
           - id: mcp-browser
             name: '@deepseek-ai/dsh-mcp-client'
             config:
@@ -446,8 +411,21 @@
                 - !!js process.env.USERPROFILE + '\\.dsh\\mcp\\playwright\\output'
               toolCallTimeoutMs: 120000
 
-# Permissions: the shipped three plus workspace-auto = the workspace sandbox (writes only inside the project) without
-# approval prompts, the closest to Claude Code's accept-edits flow. Switch with /permission workspace-auto.
+# One agent mode, like Claude Code: AFKLLM above (with the browser). The shipped presets are switched off so the
+# picker does not offer modes that lack AFKLLM's tools.
+- id: preset-standard
+  disabled: true
+- id: preset-ptc
+  disabled: true
+- id: preset-minimal
+  disabled: true
+- id: preset-cordis
+  disabled: true
+
+# Permissions: full access by default, like Claude Code: commands, programs and the browser run without the sandbox
+# (its Low integrity level breaks browsers, installers and many programs) and without prompts. The AFKLLM hooks guard
+# still blocks what wrecks the PC or the repo. Others: /permission workspace-auto (writes only inside the project),
+# workspace-write (asks), read-only.
 - id: permission
   config:
     presets:
@@ -463,9 +441,11 @@
         sandbox: workspace-write
         approval: never
       danger-full-access:
+        name: Полный доступ
+        description: Команды, программы и браузер без песочницы и вопросов; опасное блокирует защита AFKLLM
         sandbox: danger-full-access
         approval: never
-    defaultPreset: workspace-write
+    defaultPreset: danger-full-access
 
 # Search provider for the harness web_search: AFKLLM (afk api /search), instead of DeepSeek's (needs an account).
 - id: web

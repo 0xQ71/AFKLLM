@@ -249,8 +249,8 @@ Godot API index: `node scripts/godot-api-index.mjs <godot.exe>` runs the engine'
 (`~/.dsh/AGENTS.md`) tell the agent to grep it before using a Godot name it is not sure of.
 
 `--lan` also listens on the LAN for `/v1`; `/mcp` always answers this PC only. The DeepSeek Harness profile
-used with it lives in `~/.dsh/profiles/desktop/cordis.patch.yml` (provider `afkllm`, presets `afkllm` and
-`afkllm-web`). What it adds over the shipped `standard` preset:
+used with it lives in `~/.dsh/profiles/desktop/cordis.patch.yml` (provider `afkllm`, one agent preset `afkllm`;
+the shipped ones, `standard`, `ptc`, `minimal` and `cordis`, are switched off). What it adds over `standard`:
 
 - MCP `context7` (`https://mcp.context7.com/mcp`, keyless): current docs and code examples of libraries and engines
   (`resolve-library-id`, then `query-docs`); the query text goes to context7.com. The rules in `~/.dsh/AGENTS.md`
@@ -258,11 +258,12 @@ used with it lives in `~/.dsh/profiles/desktop/cordis.patch.yml` (provider `afkl
 - not used: bundle `dsh-experimental-terminal-bundle` (persistent PTY terminals). On this PC `terminal_open` fails
   with "PTY shell exited during startup" with Windows PowerShell 5.1 and with a portable PowerShell 7.6.9 alike
   (2026-11-13, workspace-write sandbox); background jobs (`job_output` / `job_kill`) cover dev servers instead.
-- preset **AFKLLM + браузер** (`afkllm-web`): the same agent plus MCP `browser` = Playwright MCP 0.0.84
-  (`~/.dsh/mcp/playwright`, driving the installed Microsoft Edge): open a page, click, type, read the console and
-  network, screenshots. Separate because its 25 tools cost ~6K tokens of every prompt.
-- permission preset `workspace-auto`: writes only inside the project, no approval prompts (`/permission
-  workspace-auto`); the default stays `workspace-write` (asks).
+- MCP `browser` = Playwright MCP 0.0.84 (`~/.dsh/mcp/playwright`, driving the installed Microsoft Edge): open a
+  page, click, type, read the console and network, screenshots. Its 25 tools cost ~6K tokens of every prompt, cheap
+  for the cached prefix of the 512K `q4-b`, so it is part of the one preset and the agent uses it when it needs to.
+- permissions: `danger-full-access` («Полный доступ») by default, like Claude Code: no sandbox (its Low integrity
+  level keeps browsers and many programs from starting) and no prompts; the hooks guard blocks what is dangerous.
+  `workspace-auto` (writes only inside the project, no prompts), `workspace-write` (asks) and `read-only` remain.
 - skills in `~/.dsh/skills`: `init`, `review`, `security-review`, `test`, `debug`, `godot`, `commit`, `remember`, `simplify`, `browser-test`.
 
 The headless profile `~/.dsh/profiles/afk-headless` has Context7 too.

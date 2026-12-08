@@ -100,21 +100,17 @@ function Wait-Up([int]$p, [string]$what, [string]$window) {
   Write-Host "`r$what`: готово за $t с          "
 }
 
-# Remote access (afk remote setup done): the WireGuard tunnel afk-wg and the gateway https://10.77.0.1:8443 to the
-# agent from a phone / another PC, hidden, with its own `dsh web`. scripts\afk-stop.ps1 stops all of it again.
-# (afk remote setup lets this user start / stop the tunnel service without admin rights.)
+# Remote access (afk remote setup done): the gateway https://<name>:<port>/ (quick chat + the agent) for a phone or
+# another PC over the internet, hidden, with its own `dsh web`. scripts\afk-stop.ps1 stops it again.
 $remoteLauncher = Join-Path $env:USERPROFILE '.afkllm\remote\serve.vbs'
-if (Test-Path $remoteLauncher) {
-  $tunnel = Get-Service 'WireGuardTunnel$afk-wg' -ErrorAction SilentlyContinue
-  if ($tunnel -and $tunnel.Status -ne 'Running') {
-    $null = & sc.exe start 'WireGuardTunnel$afk-wg'
-    if ($LASTEXITCODE) { Write-Warning "туннель afk-wg не запустился (sc start: $LASTEXITCODE)" } else { Write-Host 'Удалённый доступ: туннель afk-wg включён.' }
-  }
-  if (Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 8443 -State Listen -ErrorAction SilentlyContinue) {
-    Write-Host 'Удалённый доступ уже работает (https://10.77.0.1:8443).'
+$remoteState = Join-Path $env:USERPROFILE '.afkllm\remote\state.json'
+$rs = if (Test-Path $remoteState) { Get-Content $remoteState -Raw | ConvertFrom-Json } else { $null }
+if ((Test-Path $remoteLauncher) -and $rs -and $rs.host) {
+  if (Get-NetTCPConnection -LocalPort $rs.port -State Listen -ErrorAction SilentlyContinue) {
+    Write-Host "Удалённый доступ уже работает (https://$($rs.host):$($rs.port)/)."
   } else {
     Start-Process wscript.exe -ArgumentList "`"$remoteLauncher`""
-    Write-Host 'Удалённый доступ: шлюз https://10.77.0.1:8443 запущен.'
+    Write-Host "Удалённый доступ: https://$($rs.host):$($rs.port)/"
   }
 }
 

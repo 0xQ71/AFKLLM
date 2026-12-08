@@ -51,7 +51,7 @@ whatever language suits you; only these user-facing words follow the user.
   `debug` — a failure whose cause is not obvious. `godot` — any Godot project (checks, screenshots, typing).
 - `commit` — a clean commit in the repo's style (never push). `remember` — save a durable fact or user preference
   for future sessions ("запомни"). `simplify` — clean up the code you changed without changing behaviour.
-  `browser-test` — check a web app / HTML5 game in Edge (preset "AFKLLM + браузер").
+  `browser-test` — check a web app / HTML5 game in Edge (the mcp__browser__* tools).
   `test` — write / extend tests and get them green without weakening them. `security-review` — injection, paths,
   secrets, auth: proven findings only.
 

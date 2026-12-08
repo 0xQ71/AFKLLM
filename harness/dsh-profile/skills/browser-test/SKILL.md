@@ -1,13 +1,13 @@
 ---
 name: browser-test
-description: Check a web app or HTML5 game in a real browser (Edge via the mcp__browser__* tools of the "AFKLLM + браузер" preset) — start the dev server, open the page, click through, read console errors and network failures, take screenshots.
+description: Check a web app or HTML5 game in a real browser (Edge via the mcp__browser__* tools) — start the dev server, open the page, click through, read console errors and network failures, take screenshots.
 whenToUse: Any web project (Vite, React, Cocos/HTML5 build, Yandex Games build, plain HTML) after a change that affects what the page shows or does, or when the user asks to "открой в браузере" / "проверь сайт" / "почему не работает страница".
 ---
 
 # browser-test: see it work, do not assume
 
-0. The `mcp__browser__*` tools exist only in the "AFKLLM + браузер" preset. If they are missing, say so and ask
-   the user to start a session with that preset; meanwhile use `mcp__afkllm__screenshot` of a browser window.
+0. The `mcp__browser__*` tools are part of the AFKLLM preset. If they are missing (Playwright MCP not installed:
+   harness\install-profile.ps1 installs it), say so and use `mcp__afkllm__screenshot` of a browser window meanwhile.
 1. Serve the app: start the project's dev / preview server in a persistent terminal (terminal tools) or as a
    background job, not in a blocking shell call. Read its output for the real URL and port. A static build:
    `npx http-server <dir> -p 8080 -c-1` (or `python -m http.server 8080 -d <dir>`).

@@ -60,7 +60,7 @@ Usage: afk [options] [prompt]
        afk llama [-m <profile>]  only llama-server for a profile, on <port>+1 (default 18301), until Ctrl+C; a later
                                  afk api reuses it, and the model survives the proxy stopping or crashing
        afk models [--json]       list the model profiles (afk api loads the one a client names as its model)
-       afk remote ...            the agent from a phone / another PC away from home (WireGuard + sign-in): afk remote help
+       afk remote ...            chat and the agent from a phone / another PC over the internet (HTTPS + login, password, one-time code): afk remote help
 
 Options:
   -p, --print               run the prompt non-interactively and print the result
