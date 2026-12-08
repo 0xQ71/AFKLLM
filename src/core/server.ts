@@ -1,7 +1,7 @@
 // Starts (or reuses) a llama-server for a model profile. Profiles are tuned on the stage-0 bench
 // (scripts/stage0/bench.py, RTX 5060 Ti 16 GB) and can be overridden in ~/.afkllm/cli.json:
 //   { "llamaServer": "C:\\Models\\llama.cpp\\b12063\\llama-server.exe",
-//     "defaultProfile": "q38",   (unset: q4-b with Basalt set up, flash with 64 GB RAM and Strata, else q38 — defaultProfileName)
+//     "defaultProfile": "q4-b",  (unset: q4-b with Basalt set up, else flash with 64 GB RAM and Strata — defaultProfileName)
 //     "profiles": { "mine": { "model": "D:\\x.gguf", "ctx": 65536, "args": { "n-gpu-layers": "99" } } } }
 import { createHash } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -45,59 +45,6 @@ const QWEN4_EFFORTS: Record<string, string> = {
 const QWEN_CODE: Sampling = { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0 }
 
 export const BUILTIN_PROFILES: Record<string, ModelProfile> = {
-  // ---- Qwen3.8 27B, the agent default (stage 0, 2026-11-03, thinking on) ----
-  // baa-ai RAM-13GB weights + unsloth's MTP layer grafted in as built-in MTP + unsloth's imatrix Q5_K LM head
-  // (scripts/stage0/graft-mtp.py --output-from). Coder 15/16, agent T3+T2 pass. VRAM is the limit, not the model
-  // (native 262K): every 1K of context costs ~29 MiB with MTP (q4 KV + MTP KV + two flash-attn f16 buffers), and
-  // the process must stay under ~15.5 GB dedicated or Windows silently spills into system RAM.
-  //   q38       104K, all on GPU          ~69 t/s, needle 6/6 @90K   <- default: full speed
-  //   q38-128k  128K, draft 2, 5 FFN on CPU ~46 t/s                   long tasks
-  //   q38-160k  160K, no MTP              ~30 t/s (15 t/s @138K), needle 6/6 @100K   reading huge inputs
-  q38: {
-    label: 'Qwen3.8 27B (baa-ai + MTP) @104K',
-    model: join(MODELS, 'baa-ai__Qwen3.8-27B-RAM-13GB-GGUF', 'Qwen3.8-27B-RAM-13GB-MTP-o5.gguf'),
-    ctx: 106496,
-    args: {
-      // vision: projector on the CPU keeps the GPU for context (measured at 104K: GPU projector spills, CPU one
-      // fits; a 1280x720 screenshot = ~920 tokens, read in ~13 s, all 6/6 details correct)
-      mmproj: join(MODELS, 'baa-ai__Qwen3.8-27B-RAM-13GB-GGUF', 'mmproj-Qwen3.8-27B-BF16.gguf'),
-      'no-mmproj-offload': null, 'image-max-tokens': '2048',
-      'n-gpu-layers': '99', fit: 'off', 'spec-type': 'draft-mtp', 'spec-draft-n-max': '3',
-      'ubatch-size': '256', 'cache-type-k': 'q4_0', 'cache-type-v': 'q4_0',
-      'cache-type-k-draft': 'q4_0', 'cache-type-v-draft': 'q4_0', // the MTP layer's own KV is f16 by default
-    },
-    sampling: QWEN_CODE,
-  },
-  'q38-128k': {
-    label: 'Qwen3.8 27B (baa-ai + MTP) @128K',
-    model: join(MODELS, 'baa-ai__Qwen3.8-27B-RAM-13GB-GGUF', 'Qwen3.8-27B-RAM-13GB-MTP-o5.gguf'),
-    ctx: 131072,
-    args: {
-      // vision: projector on the CPU keeps the GPU for context (measured at 104K: GPU projector spills, CPU one
-      // fits; a 1280x720 screenshot = ~920 tokens, read in ~13 s, all 6/6 details correct)
-      mmproj: join(MODELS, 'baa-ai__Qwen3.8-27B-RAM-13GB-GGUF', 'mmproj-Qwen3.8-27B-BF16.gguf'),
-      'no-mmproj-offload': null, 'image-max-tokens': '2048',
-      'n-gpu-layers': '99', fit: 'off', 'spec-type': 'draft-mtp', 'spec-draft-n-max': '2',
-      'ubatch-size': '256', 'cache-type-k': 'q4_0', 'cache-type-v': 'q4_0',
-      'cache-type-k-draft': 'q4_0', 'cache-type-v-draft': 'q4_0',
-      'override-tensor': 'blk\\.([0-4])\\.ffn_(up|gate|down)\\.weight=CPU', 'load-mode': 'none',
-    },
-    sampling: QWEN_CODE,
-  },
-  'q38-160k': {
-    label: 'Qwen3.8 27B (baa-ai, no MTP) @160K',
-    // same file as q38; without --spec-type the grafted MTP layer is simply unused (measured: 15.25 GB, no spill)
-    model: join(MODELS, 'baa-ai__Qwen3.8-27B-RAM-13GB-GGUF', 'Qwen3.8-27B-RAM-13GB-MTP-o5.gguf'),
-    ctx: 163840,
-    args: {
-      'n-gpu-layers': '99', fit: 'off', 'ubatch-size': '256', 'cache-type-k': 'q4_0', 'cache-type-v': 'q4_0',
-      // vision: projector on the CPU keeps the GPU for context (measured at 104K: GPU projector spills, CPU one
-      // fits; a 1280x720 screenshot = ~920 tokens, read in ~13 s, all 6/6 details correct)
-      mmproj: join(MODELS, 'baa-ai__Qwen3.8-27B-RAM-13GB-GGUF', 'mmproj-Qwen3.8-27B-BF16.gguf'),
-      'no-mmproj-offload': null, 'image-max-tokens': '2048',
-    },
-    sampling: QWEN_CODE,
-  },
   // ---- Qwen3.8-Flash-Next on Strata (2026-11-22): 512-expert MoE, 10 active, 47 GB of weights in GPU + RAM ----
   // ISTA-DASLab GSQ-RCO IQ3_XXS (LiveCodeBench v6 86.3 vs 87.4 for BF16). Strata keeps ~8.6 GB of the most-routed
   // experts in VRAM and the other ~40 GB in pinned RAM (CPU AVX2 kernels); shard 2 (the 29 GB n-gram table) is read
@@ -226,7 +173,7 @@ const COMMON_ARGS: Record<string, string | null> = {
   'reasoning-budget': '16384',
   'reasoning-budget-message': 'I have thought about this enough. Time to act on it.',
   // Read the weights instead of mapping them. On Windows llama.cpp cannot unmap the parts already copied to the GPU, so
-  // with mmap the whole file stayed resident (+12.7 GB working set for q38, 13.1 GB vs 2.1 GB idle); load time is the same.
+  // with mmap the whole file stayed resident (+12.7 GB working set for a 13 GB model, 13.1 GB vs 2.1 GB idle); load time is the same.
   'load-mode': 'none',
   // Host-RAM prompt cache: when the prompt prefix changes (compaction, a sub-agent) the old slot state is parked here,
   // ~1.3 GB per 40K prompt on Qwen3.8 (KV + recurrent checkpoints), and coming back to it costs 3 s instead of ~70 s.
@@ -265,8 +212,8 @@ export const FLASH_MIN_RAM_GB = 60
  * The profile used when none is named: `defaultProfile` from cli.json, else the best one this PC can run —
  * `q4-b` (Qwen4-35B-A3B on Basalt, 256K) once Basalt and its pack are there (A/B 2026-12-08: 2-4x Strata's speed,
  * code / screenshots / agent tasks as good or better than Flash-Next), then `flash` (Qwen3.8-Flash-Next on Strata,
- * 256K) with 60+ GB of RAM once Strata and its preset are set up (scripts\setup.cmd), otherwise `q38` (the 27B, fully
- * on a 16 GB GPU).
+ * 256K) with 60+ GB of RAM once Strata and its preset are set up (scripts\setup.cmd). Neither set up: `q4-b`, so the
+ * first request says what to install (scripts\setup.cmd).
  */
 export function defaultProfileName(cfg: CliConfig = loadConfig()): string {
   if (cfg.defaultProfile) return cfg.defaultProfile
@@ -276,7 +223,7 @@ export function defaultProfileName(cfg: CliConfig = loadConfig()): string {
   const flash = all.flash
   const ramGb = totalmem() / 1024 ** 3
   if (flash?.strata && ramGb >= FLASH_MIN_RAM_GB - 4 && existsSync(flash.model) && !strataMissing(flash.strata)) return 'flash'
-  return 'q38'
+  return 'q4-b'
 }
 
 export function profiles(cfg: CliConfig): Record<string, ModelProfile> {
@@ -477,6 +424,12 @@ function bodyEffort(body: Record<string, unknown>, table?: Record<string, string
   return raw === undefined ? undefined : mapReasoningEffort(raw, table)
 }
 
+/** What the proxy tells the model about itself: the profile label, e.g. "Qwen4-35B-A3B NVFP4 (Basalt) @512K". */
+export function modelIdentity(label: string): string {
+  return `[AFKLLM] The model answering in this chat is ${label}, running locally on this PC. If asked which model you are, ` +
+    'name exactly this one; older model names elsewhere in this prompt are outdated.'
+}
+
 function mapEffortField(value: unknown, table?: Record<string, string>): { value: string; changed: boolean } | undefined {
   if (typeof value !== 'string' || !value) return undefined
   const mapped = mapReasoningEffort(value, table)
@@ -489,12 +442,12 @@ function mapEffortField(value: unknown, table?: Record<string, string>): { value
  * harness clients send none, and llama-server's own defaults (temp 0.8, top_k 40, min_p 0.05) are worse for code.
  */
 export function rewriteChatBody(raw: Buffer, contentType?: string, sampling?: Sampling,
-  effortBudgets?: ModelProfile['effortBudgets'], efforts?: ModelProfile['efforts']): Buffer {
+  effortBudgets?: ModelProfile['effortBudgets'], efforts?: ModelProfile['efforts'], identity?: string): Buffer {
   if (contentType && !contentType.toLowerCase().includes('json')) return raw
   if (!raw.length) return raw
   const text = raw.toString('utf8')
   const fill = Object.entries(sampling ?? {}).filter(([, v]) => typeof v === 'number')
-  if (!text.includes('reasoning') && !fill.length) return raw
+  if (!text.includes('reasoning') && !fill.length && !identity) return raw
   let body: Record<string, unknown>
   try { body = JSON.parse(text) as Record<string, unknown> } catch { return raw }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return raw
@@ -514,6 +467,19 @@ export function rewriteChatBody(raw: Buffer, contentType?: string, sampling?: Sa
   if (Array.isArray(body.messages)) {
     for (const [k, v] of fill) {
       if (body[k] === undefined || body[k] === null) { body[k] = v; changed = true }
+    }
+    // which model answers: a model does not know its own weights and believes the prompt, so the proxy, which knows
+    // the profile it serves, says it at the end of the system message (constant per model: the cached prefix stays)
+    if (identity) {
+      const msgs = body.messages as Record<string, unknown>[]
+      const sys = msgs[0]
+      if (sys && (sys.role === 'system' || sys.role === 'developer')) {
+        if (typeof sys.content === 'string') {
+          if (!sys.content.includes(identity)) { sys.content = `${sys.content}\n\n${identity}`; changed = true }
+        } else if (Array.isArray(sys.content)) {
+          if (!JSON.stringify(sys.content).includes(JSON.stringify(identity).slice(1, -1))) { sys.content.push({ type: 'text', text: identity }); changed = true }
+        }
+      } else { msgs.unshift({ role: 'system', content: identity }); changed = true }
     }
     const effort = bodyEffort(body, efforts)
     const budget = effort === 'low' || effort === 'medium' ? effortBudgets?.[effort] : undefined
@@ -631,6 +597,8 @@ export interface LanProxyOptions {
   effortBudgets?: () => ModelProfile['effortBudgets']
   /** the profile's effort table (ModelProfile.efforts), read per request */
   efforts?: () => ModelProfile['efforts']
+  /** a line naming the model that answers, appended to the system message (read per request, after onChat) */
+  identity?: () => string | undefined
   /**
    * Called for each chat request with its `model` field once the gate is open, before the request is forwarded:
    * `afk api` loads the profile the client asked for here (the request waits). A throw answers 503.
@@ -670,7 +638,7 @@ export function startLanProxy(opts: LanProxyOptions): Promise<LanProxy> {
         await gate()
         if (opts.onChat) await opts.onChat(chatModel(body))
         const sampling = typeof opts.sampling === 'function' ? opts.sampling() : opts.sampling
-        const out = rewriteChatBody(body, req.headers['content-type'], sampling, opts.effortBudgets?.(), opts.efforts?.())
+        const out = rewriteChatBody(body, req.headers['content-type'], sampling, opts.effortBudgets?.(), opts.efforts?.(), opts.identity?.())
         forwardToLlama(req, res, await webpToPng(out).catch(() => out), opts.upstreamPort)
       })().catch((e) => {
         if (!res.headersSent) res.writeHead(503, { 'content-type': 'application/json' })

@@ -1,9 +1,9 @@
 ﻿# The llama-server window: `afk llama` (the model alone, on port+1 = 18301) and its live work under it, in Russian:
 # prompt reading progress, generation speed, MTP acceptance, how full the context is, image encoding, errors.
 # Started by scripts\harness.ps1 before `afk api`, which then reuses this model; the model and its KV cache survive
-# the proxy stopping or crashing. Run alone: powershell -File scripts\afk-llama.ps1 [-Model q38] [-Port 18300]
+# the proxy stopping or crashing. Run alone: powershell -File scripts\afk-llama.ps1 [-Model q4-b] [-Port 18300]
 # Ctrl+C or closing the window stops the model.
-param([string]$Model = 'q38', [int]$Port = 18300)
+param([string]$Model = 'q4-b', [int]$Port = 18300)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $afk = Join-Path $root 'scripts\afk.cmd'

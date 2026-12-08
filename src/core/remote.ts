@@ -1,6 +1,7 @@
 // afk remote — AFKLLM from a phone, a laptop or another PC over the internet, in a browser:
-//   https://<your name>:<port>/   DeepSeek Harness' browser UI (`dsh web`): the same projects and chats as the
-//                                  Harness app on the PC (both keep them in ~/.dsh), on every device
+//   https://<your name>:<port>/   the DeepSeek Harness app running on this PC, in the browser: the same process, so
+//                                  the same projects and chats, live on the PC and the phone at once (like Claude's
+//                                  remote control); Harness pairs each new device itself (approved on the PC)
 //
 // What keeps strangers out:
 //   - TLS with a Let's Encrypt certificate for the name (DNS check through Cloudflare, renewed by the gateway). A
@@ -14,7 +15,7 @@
 //     disk across restarts; each sign-in costs ~0.1 s of scrypt and failures wait 0.8 s; one check at a time.
 //   - Sessions: cookie __Host-afk (Secure, HttpOnly, SameSite=Strict) together with the device cookie, 3 days idle,
 //     7 days at most. Every sign-in and every lockout pops up on this PC (Windows notification) and goes to the log.
-//   - dsh web listens on 127.0.0.1 with its own token, which stays in the gateway. afk api stays on 127.0.0.1.
+//   - Behind the gateway, Harness' own device sign-in. The app and afk api listen on 127.0.0.1 only.
 //   - The gateway logs sign-ins, never the content of what passes through it.
 //
 //   afk remote setup --host <name> [--port 31448]   firewall rule (one UAC prompt), removes the old WireGuard setup
@@ -22,12 +23,12 @@
 //   afk remote password                             login, password and one-time codes (QR code for the app)
 //   afk remote serve                                the gateway (the desktop shortcuts start and stop it)
 //   afk remote status | sessions | logout-all | off
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpsServer } from 'node:https'
 import { request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http'
-import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net'
+import { connect as netConnect, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSecureContext, type SecureContext } from 'node:tls'
@@ -45,10 +46,13 @@ const COOKIE = '__Host-afk'
 const DEV_COOKIE = '__Host-afkdev'
 const IDLE_MS = 3 * 24 * 3600_000
 const MAX_AGE_MS = 7 * 24 * 3600_000
-const LOCK_AFTER = 5
-const LOCK_MS = 15 * 60_000
+const GATE_COOKIE = '__Host-afkgate'
+const LOCK_AFTER = 3
+const LOCK_MS = 60 * 60_000
 const LOCK_MAX_MS = 24 * 3600_000
-const GLOBAL_LOCK_AFTER = 20
+const GLOBAL_LOCK_AFTER = 10
+// the entry key: 20 letters and digits without look-alikes (l 1 o 0), about 100 bits, typed as xxxxx-xxxxx-xxxxx-xxxxx
+const GATE_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789'
 
 interface State { host: string; port: number }
 interface Auth { login: string; pass: string; totp: string; lastStep?: number }
@@ -56,6 +60,8 @@ interface Session { h: string; dev: string; ip: string; created: number; seen: n
 interface Device { h: string; created: number; seen: number; ua?: string; ips: string[] }
 interface Fail { n: number; until: number; locks: number; last: number }
 interface Fails { ips: Record<string, Fail>; recent: number[]; globalUntil: number }
+/** The entry key (hash) and the browsers that opened it; no gate.json = no gate. */
+interface Gate { h: string; created: number; tokens: { h: string; created: number; seen: number }[] }
 
 const p = (f: string) => join(REMOTE_DIR, f)
 const readJson = <T>(f: string): T | null => { try { return JSON.parse(readFileSync(p(f), 'utf8')) as T } catch { return null } }
@@ -75,6 +81,14 @@ function loadState(): State {
   return { host: s.host, port: s.port }
 }
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+
+export function newGateKey(): string {
+  const bytes = randomBytes(20)
+  const k = [...bytes].map((x) => GATE_ALPHABET[x & 31]).join('')
+  return k.match(/.{5}/g)!.join('-')
+}
+/** The key as typed in the address bar: case, dashes and spaces do not matter. */
+export const gateKeyHash = (typed: string) => sha('afk-gate:' + decodeURIComponent(typed).toLowerCase().replace(/[^a-z0-9]/g, ''))
 
 /** A Windows notification on this PC (sign-ins, lockouts). */
 function toast(title: string, body: string): void {
@@ -309,6 +323,26 @@ async function password(): Promise<void> {
   process.stderr.write('Логин, пароль и одноразовые коды сохранены. Все прежние входы и устройства забыты.\n')
 }
 
+async function gate(args: string[]): Promise<void> {
+  const s = loadState()
+  if (args[0] === 'off') {
+    rmSync(p('gate.json'), { force: true })
+    process.stderr.write('Ключ входа выключен: страница входа снова открывается по адресу без ключа.\n')
+    return
+  }
+  const key = newGateKey()
+  writeJson('gate.json', { h: gateKeyHash(key), created: Date.now(), tokens: [] } satisfies Gate)
+  const link = `https://${s.host}${s.port === 443 ? '' : ':' + s.port}/${key}`
+  process.stderr.write('\nКлюч входа задан. Без него шлюз молча рвёт соединение: ни страницы входа, ни значка.\n')
+  process.stderr.write('На новом устройстве откройте ссылку один раз (наведите камеру телефона на QR):\n\n')
+  process.stderr.write(await qr(link))
+  process.stderr.write(`\n${link}\n\nДальше как обычно: логин, пароль, код. Устройства, где вы уже входили, ключ не спрашивают.\n`)
+  process.stderr.write('Не пересылайте ссылку в мессенджерах: их боты открывают ссылки ради превью.\n')
+  await ask('\nEnter — убрать ключ с экрана ')
+  process.stderr.write('\x1b[2J\x1b[H')
+  process.stderr.write('Ключ входа сохранён (на ПК хранится только его хеш). Новый ключ: afk remote gate, выключить: afk remote gate off.\n')
+}
+
 function off(): void {
   applyElevated(null)
   rmSync(p('serve.vbs'), { force: true })
@@ -330,6 +364,7 @@ function status(): void {
     `сертификат: ${days === null ? 'НЕТ (afk remote cert)' : days < 0 ? 'ИСТЁК (afk remote cert)' : `ещё ${Math.floor(days)} дн.`}`,
     `вход: ${auth?.login ? `логин ${auth.login}, пароль и коды заданы` : 'НЕ задан (afk remote password)'}`,
     `токен Cloudflare: ${existsSync(p('cf.token')) ? 'сохранён' : 'нет'}`,
+    `ключ входа: ${existsSync(p('gate.json')) ? `задан, открыт на ${(readJson<Gate>('gate.json')?.tokens ?? []).length} устр. (без ключа соединение рвётся)` : 'нет (afk remote gate)'}`,
     `открытые входы: ${sessions.length}, известные устройства: ${(readJson<Device[]>('devices.json') ?? []).length}`,
     `заблокированные адреса: ${locked.map(([ip, f]) => `${ip} до ${new Date(f.until).toLocaleTimeString('ru-RU')}`).join(', ') || 'нет'}${(fails?.globalUntil ?? 0) > now ? '; вход для новых устройств закрыт до ' + new Date(fails!.globalUntil).toLocaleTimeString('ru-RU') : ''}`,
     `журнал: ${join(LOG_DIR, 'remote.log')}`,
@@ -343,17 +378,9 @@ function listSessions(): void {
   for (const x of sessions) process.stderr.write(`${new Date(x.created).toLocaleString('ru-RU')}  ${x.ip.padEnd(16)} последний раз ${new Date(x.seen).toLocaleString('ru-RU')}  ${(x.ua ?? '').slice(0, 70)}\n`)
 }
 
-// ---------------------------------------------------------------- dsh web
+// ---------------------------------------------------------------- the Harness app on this PC
 
-const DSH = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd')
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = createNetServer()
-    srv.once('error', reject)
-    srv.listen(0, '127.0.0.1', () => { const port = (srv.address() as { port: number }).port; srv.close(() => resolve(port)) })
-  })
-}
+const HARNESS_EXE = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'DeepSeek Harness', 'DeepSeek Harness.exe')
 
 function portOpen(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -365,66 +392,80 @@ function portOpen(port: number): Promise<boolean> {
   })
 }
 
-/** dsh web on 127.0.0.1:<free port>, restarted if it exits; the cookie its token buys stays in the gateway. */
-class DshWeb {
+// the app's host process (dsh-desktop-host on the profile "desktop") and the port its web server listens on
+const FIND_HOST = String.raw`$ids = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'DeepSeek Harness.exe' -and $_.CommandLine -like '*dsh-desktop-host*' -and $_.CommandLine -like '*\profiles\desktop*' } | ForEach-Object { $_.ProcessId })
+$main = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'DeepSeek Harness.exe' -and $_.CommandLine -notmatch '--type=|--expose-internals' }).Count
+$c = Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess } | Select-Object -First 1
+'{0} {1}' -f $(if ($c) { $c.LocalPort } else { 0 }), $main`
+
+/**
+ * The DeepSeek Harness app on this PC. Its host process serves the very UI the app shows on 127.0.0.1:<port>, so the
+ * phone works with that same process, like Claude's remote control: the same projects and chats, a running chat live
+ * on both, and a message can come from either. Behind the gateway's sign-in the gateway also signs the browser in
+ * to Harness: the app has no settings page to approve a device (Harness hides "Remote connection" in the desktop
+ * app), so the gateway mints Harness' own browser cookie (see harnessCookie). The app is started when not running.
+ */
+// Harness' browser sign-in (@deepseek-ai/dsh-host-authentication-token): a cookie named after the request's
+// authority, `v1.<base64url JSON {version, authority, issuedAt, expiresAt}>.<base64url HMAC-SHA256>`, signed with the
+// secret of the record client-connection/browser-session in ~/.dsh/.credentials.yaml (one file for all profiles).
+const DSH_CREDENTIALS = join(process.env.DSH_HOME ?? join(process.env.USERPROFILE ?? '', '.dsh'), '.credentials.yaml')
+const b64url = (x: Buffer | string) => Buffer.from(x).toString('base64url')
+
+function harnessSecret(): Buffer | null {
+  try {
+    const text = readFileSync(DSH_CREDENTIALS, 'utf8').replace(/\r\n/g, '\n')
+    const m = /^ {2}client-connection\/browser-session:\n(?: {4,}.*\n)*? {6}secret: *['"]?([A-Za-z0-9_-]{43})['"]?\s*$/m.exec(text)
+    return m ? Buffer.from(m[1], 'base64url') : null
+  } catch { return null }
+}
+
+/** Cookie header pair that signs a request to 127.0.0.1:<port> in to Harness as its owner, or null without a secret. */
+export function harnessCookie(port: number, secret: Buffer | null = harnessSecret(), now = Date.now()): string | null {
+  if (!secret || secret.length !== 32) return null
+  const authority = `127.0.0.1:${port}`
+  const body = b64url(JSON.stringify({ version: 1, authority, issuedAt: now - 60_000, expiresAt: now + 86_400_000 }))
+  const sig = b64url(createHmac('sha256', secret).update(body).digest())
+  return `dsh-auth-${b64url(createHash('sha256').update(authority).digest())}=v1.${body}.${sig}`
+}
+
+class DesktopHost {
   port = 0
-  cookie = ''
-  private child: ChildProcess | null = null
-  private ready: Promise<void> | null = null
-  constructor(private publicUrl: string) {}
+  private signed = { port: 0, at: 0, cookie: null as string | null }
 
-  ensure(): Promise<void> {
-    if (!this.ready) this.ready = this.start().catch((e) => { this.ready = null; throw e })
-    return this.ready
+  /** The sign-in for the current port, re-minted every hour (the secret is read from disk then too). */
+  cookie(): string | null {
+    const now = Date.now()
+    if (this.signed.port !== this.port || now - this.signed.at > 3_600_000 || !this.signed.cookie) {
+      const cookie = harnessCookie(this.port)
+      if (!cookie) log(`Harness: нет ключа входа в ${DSH_CREDENTIALS} (запустите приложение Harness хотя бы раз)`)
+      this.signed = { port: this.port, at: now, cookie }
+    }
+    return this.signed.cookie
+  }
+  private launched = 0
+  private finding: Promise<number> | null = null
+
+  /** The port, or 0 while the app is not up (it is started then). */
+  async ensure(): Promise<number> {
+    if (this.port && await portOpen(this.port)) return this.port
+    this.finding ??= this.find().finally(() => { this.finding = null })
+    return this.finding
   }
 
-  private async start(): Promise<void> {
-    if (!existsSync(DSH)) throw new Error(`нет DeepSeek Harness (${DSH})`)
-    this.port = await freePort()
-    // --trusted-host (the gateway's name; the gateway itself sends 127.0.0.1 as Host, so it widens nothing) makes
-    // "Add workspace" browse the PC's folders in the page instead of opening Windows' folder dialog on the PC's screen.
-    // cmd /s /c drops the first and the last quote: the whole line is quoted once more
-    const authority = new URL(this.publicUrl).host
-    const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${DSH}" --profile web --no-open --host 127.0.0.1 --port ${this.port} --public-url ${this.publicUrl} --trusted-host ${authority}"`],
-      { windowsHide: true, windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, AFKLLM_API_KEY: process.env.AFKLLM_API_KEY ?? 'local' } })
-    this.child = child
-    const token = await new Promise<string>((resolve, reject) => {
-      let out = ''
-      const t = setTimeout(() => reject(new Error('dsh web не запустился за 90 с')), 90_000)
-      let found = false
-      const onData = (d: Buffer) => {
-        if (found) return
-        out += d.toString()
-        const m = /[?&]token=([A-Za-z0-9_-]+)/.exec(out)
-        if (m) { found = true; clearTimeout(t); resolve(m[1]) }
-      }
-      const dshLog = join(LOG_DIR, 'remote-dsh.log')
-      const keep = (d: Buffer) => { try { appendFileSync(dshLog, d.toString().replace(/([?&]token=)[A-Za-z0-9_-]+/g, '$1***')) } catch { /* best effort */ } }
-      try { mkdirSync(LOG_DIR, { recursive: true }); appendFileSync(dshLog, `\n=== ${new Date().toISOString()} dsh web 127.0.0.1:${this.port}\n`) } catch { /* best effort */ }
-      child.stdout!.on('data', (d: Buffer) => { keep(d); onData(d) })
-      child.stderr!.on('data', (d: Buffer) => { keep(d); onData(d) })
-      child.once('exit', (code) => { clearTimeout(t); reject(new Error(`dsh web вышел (код ${code}): ${out.slice(-500)}`)) })
-    })
-    child.once('exit', (code) => {
-      log(`dsh web вышел (код ${code}), перезапущу при следующем запросе`)
-      if (this.child === child) { this.child = null; this.ready = null; this.cookie = '' }
-    })
-    this.cookie = await new Promise<string>((resolve, reject) => {
-      const r = httpRequest({ host: '127.0.0.1', port: this.port, path: `/?token=${token}`, headers: { host: `127.0.0.1:${this.port}` } }, (res) => {
-        res.resume()
-        const c = (res.headers['set-cookie'] ?? []).map((x) => x.split(';')[0]).filter((x) => x.startsWith('dsh-auth'))
-        c.length ? resolve(c.join('; ')) : reject(new Error(`dsh web не выдал cookie (HTTP ${res.statusCode})`))
-      })
-      r.once('error', reject)
-      r.end()
-    })
-    log(`dsh web: 127.0.0.1:${this.port}`)
-  }
-
-  stop(): void {
-    const c = this.child
-    this.child = null
-    if (c?.pid) try { execFileSync('taskkill', ['/T', '/F', '/PID', String(c.pid)], { stdio: 'ignore' }) } catch { /* gone */ }
+  private async find(): Promise<number> {
+    let port = 0, main = 0
+    try {
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', FIND_HOST], { encoding: 'utf8', windowsHide: true, timeout: 20_000 }).trim().split(/\s+/)
+      port = Number(out[0]) || 0; main = Number(out[1]) || 0
+    } catch (e) { log(`Harness: не удалось найти приложение (${(e as Error).message.split('\n')[0]})`) }
+    if (port && port !== this.port) log(`Harness на ПК: 127.0.0.1:${port}`)
+    this.port = port
+    if (!port && !main && Date.now() - this.launched > 180_000 && existsSync(HARNESS_EXE)) {
+      this.launched = Date.now()
+      log('Harness на ПК не запущен: запускаю приложение')
+      spawn(HARNESS_EXE, [], { detached: true, stdio: 'ignore' }).unref()
+    }
+    return port
   }
 }
 
@@ -468,8 +509,15 @@ async function serve(): Promise<void> {
   const s = loadState()
   const origin = `https://${s.host}${s.port === 443 ? '' : ':' + s.port}`
   const hostHeaders = new Set([`${s.host}:${s.port}`, ...(s.port === 443 ? [s.host] : [])])
-  const dsh = new DshWeb(`${origin}/`)
-  const guard = new Guard((f) => { try { writeJson('fails.json', f) } catch { /* in memory still */ } }, readJson<Fails>('fails.json'))
+  const harness = new DesktopHost()
+  const mt = (f: string) => { try { return statSync(p(f)).mtimeMs } catch { return 0 } }
+  let failsMt = 0
+  const guard = new Guard((f) => { try { writeJson('fails.json', f); failsMt = mt('fails.json') } catch { /* in memory still */ } }, readJson<Fails>('fails.json'))
+  failsMt = mt('fails.json')
+  const reloadFails = () => { // afk remote unlock edits the file while the gateway runs
+    const m = mt('fails.json')
+    if (m !== failsMt) { guard.f = readJson<Fails>('fails.json') ?? { ips: {}, recent: [], globalUntil: 0 }; failsMt = m }
+  }
   let starting: Promise<void> | null = null
   let queue: Promise<unknown> = Promise.resolve() // one password check at a time
 
@@ -508,7 +556,6 @@ async function serve(): Promise<void> {
   let sessions: Session[] = readJson<Session[]>('sessions.json') ?? []
   let devices: Device[] = readJson<Device[]>('devices.json') ?? []
   let mtimes = { s: 0, d: 0 }
-  const mt = (f: string) => { try { return statSync(p(f)).mtimeMs } catch { return 0 } }
   const reload = () => { // afk remote password / logout-all edit the files while the gateway runs
     const ms = mt('sessions.json'), md = mt('devices.json')
     if (ms !== mtimes.s) sessions = readJson<Session[]>('sessions.json') ?? []
@@ -543,6 +590,38 @@ async function serve(): Promise<void> {
     if (now - lastSave > 60_000) { lastSave = now; persist() }
     return x
   }
+
+  // ---- the entry key: without it (or a device that signed in before) the connection is dropped without a word
+  let gateFile: Gate | null = null
+  let gateMt = -1
+  const loadGate = () => { const m = mt('gate.json'); if (m !== gateMt) { gateFile = m ? readJson<Gate>('gate.json') : null; gateMt = m } return gateFile }
+  const saveGate = (g: Gate) => { try { writeJson('gate.json', g); gateMt = mt('gate.json') } catch (e) { log(`ключ входа: ${(e as Error).message}`) } }
+  const gateOpen = (req: IncomingMessage): boolean => {
+    const g = loadGate()
+    if (!g) return true
+    if (deviceOf(req)) return true
+    const t = cookie(req, GATE_COOKIE)
+    return !!t && g.tokens.some((x) => x.h === sha(t))
+  }
+  /** GET /<key>: the browser gets the gate cookie and goes on to the sign-in page. */
+  const gateKey = (req: IncomingMessage, res: ServerResponse, path: string): boolean => {
+    const g = loadGate()
+    if (!g || req.method !== 'GET' || path.length < 21 || path.length > 80 || path.indexOf('/', 1) !== -1) return false
+    let h: string
+    try { h = gateKeyHash(path.slice(1)) } catch { return false }
+    if (!timingSafeEqual(Buffer.from(h), Buffer.from(g.h))) return false
+    const ip = clientIp(req), now = Date.now()
+    const token = randomBytes(32).toString('base64url')
+    g.tokens = [...g.tokens, { h: sha(token), created: now, seen: now }].slice(-100)
+    saveGate(g)
+    log(`ключ входа: открыт с ${ip} (${String(req.headers['user-agent'] ?? '').slice(0, 60)})`)
+    toast('AFKLLM: ключ входа', `Открыт с ${ip}. Дальше нужен логин, пароль и код.`)
+    send(res, 303, '', { location: '/__afk/login', 'referrer-policy': 'no-referrer',
+      'set-cookie': `${GATE_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${400 * 86400}` })
+    return true
+  }
+  /** Nothing is listening, as far as a scanner can tell. */
+  const drop = (req: IncomingMessage) => { req.socket.destroy() }
 
   /** The model + afk api, as scripts\harness.cmd -NoHarness starts them, if afk api is down. */
   const ensureModel = () => {
@@ -584,6 +663,7 @@ async function serve(): Promise<void> {
     if (req.method !== 'POST') return send(res, 405, '')
     if (!sameOrigin(req)) return send(res, 403, '')
     const dev = deviceOf(req)
+    reloadFails()
     const wait = guard.blocked(ip, !!dev)
     if (wait > 0) {
       log(`вход ${ip}: заблокирован ещё ${Math.ceil(wait / 60_000)} мин`)
@@ -593,6 +673,8 @@ async function serve(): Promise<void> {
     if (!body) return send(res, 413, '')
     const form = new URLSearchParams(body.toString())
     const ok = await (queue = queue.then(() => {
+      // again here: parallel requests all passed the check above before the first of them failed
+      if (guard.blocked(ip, !!dev) > 0) return 'blocked'
       const auth = readJson<Auth>('auth.json')
       const user = (form.get('login') ?? '').trim()
       const pw = form.get('password') ?? ''
@@ -603,7 +685,11 @@ async function serve(): Promise<void> {
       const step = /^\d{6}$/.test(code) ? totpStep(auth.totp, code, auth.lastStep) : null
       if (passOk && step !== null) { writeJson('auth.json', { ...auth, lastStep: step }); return true }
       return false
-    }).catch((e) => { log(`login: ${(e as Error).message}`); return false })) as boolean
+    }).catch((e) => { log(`login: ${(e as Error).message}`); return false })) as boolean | 'blocked'
+    if (ok === 'blocked') {
+      const left = Math.max(1, Math.ceil(guard.blocked(ip, !!dev) / 60_000))
+      return send(res, 429, LOGIN_HTML(`Слишком много попыток. Попробуйте через ${left} мин.`))
+    }
     const ua = String(req.headers['user-agent'] ?? '').slice(0, 160)
     if (!ok) {
       const r = guard.fail(ip)
@@ -638,9 +724,9 @@ async function serve(): Promise<void> {
     send(res, 303, '', { location: '/', 'set-cookie': cookies })
   }
 
-  // ---- the agent: dsh web behind the sign-in
-  const upstreamHeaders = (req: IncomingMessage): OutgoingHttpHeaders | null => {
-    const up = `127.0.0.1:${dsh.port}`
+  // ---- the agent: the Harness app on this PC behind the sign-in
+  const upstreamHeaders = (req: IncomingMessage, port: number): OutgoingHttpHeaders | null => {
+    const up = `127.0.0.1:${port}`
     const h: OutgoingHttpHeaders = { ...req.headers }
     h.host = up
     if (req.headers.origin) {
@@ -648,26 +734,30 @@ async function serve(): Promise<void> {
       h.origin = `http://${up}`
     }
     if (typeof req.headers.referer === 'string') h.referer = req.headers.referer.replace(origin, `http://${up}`)
+    // the gateway's own cookies stay here; Harness' sign-in is the gateway's (the browser never holds it)
     const own = (req.headers.cookie ?? '').split(/;\s*/).filter((c) => c && !c.startsWith(COOKIE + '=') && !c.startsWith(DEV_COOKIE + '=') && !c.startsWith('dsh-auth'))
-    h.cookie = [...own, dsh.cookie].join('; ')
+    const signed = harness.cookie()
+    if (signed) own.push(signed)
+    if (own.length) h.cookie = own.join('; '); else delete h.cookie
     return h
   }
+  const STARTING = '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<meta http-equiv="refresh" content="5"><title>AFKLLM</title></head><body style="font:16px system-ui;background:#131316;color:#ddd;display:grid;place-items:center;min-height:90vh">' +
+    '<p>DeepSeek Harness на ПК запускается, страница обновится сама…</p></body></html>'
   const proxy = async (req: IncomingMessage, res: ServerResponse) => {
-    try { await dsh.ensure() } catch (e) { log((e as Error).message); return send(res, 502, 'DeepSeek Harness не запустился, см. журнал afk remote') }
-    const headers = upstreamHeaders(req)
+    const port = await harness.ensure()
+    if (!port) return send(res, 503, STARTING, { 'content-type': 'text/html; charset=utf-8' })
+    const headers = upstreamHeaders(req, port)
     if (!headers) return send(res, 403, '')
-    const up = httpRequest({ host: '127.0.0.1', port: dsh.port, method: req.method, path: req.url, headers }, (ur) => {
+    const up = httpRequest({ host: '127.0.0.1', port, method: req.method, path: req.url, headers }, (ur) => {
       const h: OutgoingHttpHeaders = { ...security, ...ur.headers }
-      const cookies = (ur.headers['set-cookie'] ?? [])
-      const renewed = cookies.map((x) => x.split(';')[0]).filter((x) => x.startsWith('dsh-auth'))
-      if (renewed.length) dsh.cookie = renewed.join('; ')
-      const rest = cookies.filter((x) => !x.startsWith('dsh-auth'))
+      const rest = (ur.headers['set-cookie'] ?? []).filter((x) => !x.startsWith('dsh-auth'))
       if (rest.length) h['set-cookie'] = rest; else delete h['set-cookie']
-      if (typeof h.location === 'string') h.location = h.location.replace(`http://127.0.0.1:${dsh.port}`, origin)
+      if (typeof h.location === 'string') h.location = h.location.replace(`http://127.0.0.1:${port}`, origin)
       res.writeHead(ur.statusCode ?? 502, h)
       ur.pipe(res)
     })
-    up.on('error', (e) => { if (!res.headersSent) send(res, 502, ''); else res.destroy(); log(`proxy: ${e.message}`) })
+    up.on('error', (e) => { harness.port = 0; if (!res.headersSent) send(res, 502, ''); else res.destroy(); log(`proxy: ${e.message}`) })
     req.pipe(up)
   }
 
@@ -682,7 +772,9 @@ async function serve(): Promise<void> {
     if (!hostHeaders.has(String(req.headers.host ?? '').toLowerCase())) { res.writeHead(421); res.end(); return }
     const url = req.url ?? '/'
     const path = url.split('?')[0]
-    // public: the sign-in page and what a browser fetches with it
+    if (gateKey(req, res, path)) return
+    if (!gateOpen(req)) return drop(req)
+    // public behind the entry key: the sign-in page and what a browser fetches with it
     if (path === '/__afk/login') return void login(req, res).catch((e) => { log(`login: ${(e as Error).message}`); if (!res.headersSent) send(res, 500, '') })
     if (path === '/__afk/icon.svg') return asset(res, 'image/svg+xml', ICON_SVG)
     if (path === '/__afk/manifest.webmanifest') return asset(res, 'application/manifest+json', MANIFEST)
@@ -719,11 +811,13 @@ async function serve(): Promise<void> {
 
   server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) => {
     socket.on('error', () => socket.destroy())
+    if (!gateOpen(req)) { socket.destroy(); return }
     if (!hostHeaders.has(String(req.headers.host ?? '').toLowerCase()) || !session(req)) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return }
-    try { await dsh.ensure() } catch { socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); return }
-    const headers = upstreamHeaders(req)
+    const port = await harness.ensure()
+    if (!port) { socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n'); return }
+    const headers = upstreamHeaders(req, port)
     if (!headers) { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return }
-    const up = netConnect(dsh.port, '127.0.0.1', () => {
+    const up = netConnect(port, '127.0.0.1', () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`]
       for (const [k, v] of Object.entries(headers)) for (const x of Array.isArray(v) ? v : [v]) if (x !== undefined) lines.push(`${k}: ${x}`)
       up.write(lines.join('\r\n') + '\r\n\r\n')
@@ -742,9 +836,7 @@ async function serve(): Promise<void> {
     server.once('error', reject)
     server.listen(s.port, listenHost, () => { log(`шлюз: ${origin}/ (слушает ${listenHost}:${s.port})`); resolve() })
   }).catch((e) => { log(`шлюз: ${(e as Error).message}`); process.exit(1) })
-  const stop = () => { dsh.stop(); process.exit(0) }
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) process.on(sig, stop)
-  process.on('exit', () => dsh.stop())
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) process.on(sig, () => process.exit(0))
   await new Promise<void>(() => {})
 }
 
@@ -754,11 +846,16 @@ export async function remoteMain(args: string[]): Promise<number> {
     case 'setup': setup(rest); return 0
     case 'cert': await cert(rest); return 0
     case 'password': await password(); return 0
+    case 'gate': await gate(rest); return 0
+    case 'unlock':
+      writeJson('fails.json', { ips: {}, recent: [], globalUntil: 0 } satisfies Fails)
+      process.stderr.write('блокировки за перебор сняты\n'); return 0
     case 'serve': await serve(); return 0
     case 'status': status(); return 0
     case 'sessions': listSessions(); return 0
     case 'logout-all':
       writeJson('sessions.json', []); writeJson('devices.json', [])
+      { const g = readJson<Gate>('gate.json'); if (g) writeJson('gate.json', { ...g, tokens: [] }) }
       process.stderr.write('все входы закрыты, устройства забыты (вход снова по логину, паролю и коду)\n'); return 0
     case 'off': off(); return 0
     default:
@@ -767,10 +864,12 @@ export async function remoteMain(args: string[]): Promise<number> {
   afk remote setup --host <имя> [--port 31448]   правило брандмауэра (один запрос UAC); убирает старый туннель WireGuard
   afk remote cert [--staging] [--new-token]       сертификат Let's Encrypt через DNS Cloudflare (продлевается сам)
   afk remote password                             логин, пароль и одноразовые коды (только на этом ПК)
+  afk remote gate [off]                           ключ входа: без него шлюз молча рвёт соединение
   afk remote serve                                шлюз (его запускает ярлык «AFKLLM — запустить»)
   afk remote status                               что настроено, сертификат, блокировки
   afk remote sessions                             открытые входы
-  afk remote logout-all                           закрыть все входы и забыть устройства
+  afk remote logout-all                           закрыть все входы и забыть устройства (и ключ на них)
+  afk remote unlock                               снять блокировки за перебор пароля
   afk remote off                                  выключить (правило брандмауэра, запуск ярлыком)
 `)
       return cmd ? 2 : 0

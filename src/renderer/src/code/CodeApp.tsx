@@ -29,7 +29,7 @@ function writeLS(k: string, v: unknown) { try { localStorage.setItem(k, JSON.str
 const baseName = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
 
 export default function CodeApp(): React.JSX.Element {
-  const [status, setStatus] = useState<CoreStatus>({ state: 'idle', profile: 'q38', vision: false, imagegen: false })
+  const [status, setStatus] = useState<CoreStatus>({ state: 'idle', profile: 'q4-b', vision: false, imagegen: false })
   const [folder, setFolder] = useState<string | null>(() => readLS<string | null>(LS_FOLDER, null))
   const [recent, setRecent] = useState<string[]>(() => readLS<string[]>(LS_RECENT, []))
   const [list, setList] = useState<SessionMeta[]>([])

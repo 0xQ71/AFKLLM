@@ -54,14 +54,15 @@ if ($bids.Count) {
 }
 
 if (-not $KeepHarness) {
-  # the main Harness process = the one whose parent is not Harness itself; the rest are its children
-  $harness = @(Find { $_.Name -eq 'DeepSeek Harness.exe' })
-  $hids = $harness | ForEach-Object { $_.ProcessId }
-  foreach ($p in $harness | Where-Object { $hids -notcontains $_.ParentProcessId }) { Stop-Tree $p.ProcessId 'DeepSeek Harness' }
-  # remote access: the gateway (`afk remote serve`) with its `dsh web` (a "DeepSeek Harness.exe" under cmd.exe, also
-  # stopped by the loop above when left alone)
+  # remote access first: the gateway (`afk remote serve`) starts the Harness app when a phone asks for it and the app is
+  # gone, so stopping Harness first could have it started again. Also a `dsh web` left by AFKLLM 0.6.1 (a
+  # "DeepSeek Harness.exe" under cmd.exe).
   foreach ($p in Find { ($_.Name -eq 'node.exe' -and $_.CommandLine -like '*src\cli\main.ts*' -or $_.Name -eq 'afk.exe') -and $_.CommandLine -match '\sremote\s+serve(\s|$)' }) { Stop-Tree $p.ProcessId 'удалённый доступ (шлюз)' }
   foreach ($p in Find { $_.Name -match '^(cmd\.exe|DeepSeek Harness\.exe)$' -and $_.CommandLine -like '*--profile web*' -and $_.CommandLine -like '*--public-url https://*' }) { Stop-Tree $p.ProcessId 'удалённый доступ (dsh web)' }
+  # the main Harness process = the one whose parent is not Harness itself; the rest are its children
+  $harness = @(Find { $_.Name -eq 'DeepSeek Harness.exe' -and (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue) })
+  $hids = $harness | ForEach-Object { $_.ProcessId }
+  foreach ($p in $harness | Where-Object { $hids -notcontains $_.ParentProcessId }) { Stop-Tree $p.ProcessId 'DeepSeek Harness' }
 }
 
 foreach ($p in Find { $_.Name -eq 'cmd.exe' -and $_.CommandLine -like '*AFKLLM: прокси*' }) { Stop-Tree $p.ProcessId "окно 'AFKLLM: прокси'" }

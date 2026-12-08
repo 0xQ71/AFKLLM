@@ -13,7 +13,7 @@ input,textarea,select{font:inherit;color:var(--fg)}
 
 export const LOGIN_HTML = (msg: string) => `<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">
-<meta name="robots" content="noindex,nofollow"><link rel="manifest" href="/__afk/manifest.webmanifest"><link rel="icon" href="/__afk/icon.svg">
+<meta name="robots" content="noindex,nofollow"><link rel="manifest" href="/__afk/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/__afk/icon.svg">
 <title>AFKLLM — вход</title><style>${STYLE}
 body{min-height:100vh;display:grid;place-items:center;padding:16px}
 form{width:100%;max-width:340px;display:grid;gap:12px}h1{font-size:22px;margin:0 0 4px;display:flex;gap:10px;align-items:center}

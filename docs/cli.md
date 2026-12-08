@@ -21,10 +21,8 @@ RTX 5060 Ti 16 GB, files under `C:\Models`):
 
 | profile | model | ctx | notes (stage 0, thinking on) |
 |---|---|---|---|
-| `q38` (default below 64 GB RAM) | Qwen3.8 27B baa-ai RAM-13GB + grafted MTP + Q5_K head | 104K | **16 GB GPU only**: coder 16/16, agent tasks 2/2 (T3 140 s, T2 234 s); ~69 t/s, 750 t/s prefill, needle 6/6 at 90K; fully on the GPU |
-| `q38-128k` | same, MTP draft 2, FFN of 5 layers on CPU | 128K | ~46 t/s, 620 t/s prefill — a third slower for +24K |
-| `q38-160k` | same file, MTP off | 160K | ~30 t/s (15 t/s at 138K deep), needle 6/6 at 100K — for reading huge inputs |
-| `flash` (default with 64 GB RAM) | Qwen3.8-Flash-Next IQ3_XXS (MoE, 47 GB of weights) on Strata | 256K (native) | **64 GB RAM**: 55–85 t/s (~60 at 200K deep), 750–1850 t/s prefill (llama.cpp b12063 on the same files: 18.5 / 300); needle 3/3 at 200K; Harness e2e: module + 18 tests in 94 s, a 12-file package + 23 tests + commit in 433 s |
+| `q4-b` (default on RTX 50xx + 64 GB RAM) | Qwen4-35B-A3B NVFP4 (MoE, Basalt pack 34.4 GB, DFlash 2 drafter) on Basalt 0.7.1 | **512K** | 125–260 t/s decode (117 at 440K deep), 6500–7400 t/s prefill; code 23/24, screenshots 25/25, Harness agent 15/15 and 8/8; 8/8 facts at 383K |
+| `flash` (default with 64 GB RAM, no RTX 50xx) | Qwen3.8-Flash-Next IQ3_XXS (MoE, 47 GB of weights) on Strata | 256K (native) | **64 GB RAM**: 55–85 t/s (~60 at 200K deep), 750–1850 t/s prefill (llama.cpp b12063 on the same files: 18.5 / 300); needle 3/3 at 200K; Harness e2e: module + 18 tests in 94 s, a 12-file package + 23 tests + commit in 433 s |
 
 ### `flash`: a MoE bigger than the GPU, on Strata
 
@@ -95,10 +93,9 @@ unsloth's imatrix Q5_K; tensor bytes are copied, nothing is re-quantized).
 
 ### Images (screenshots, photos)
 
-All `q38*` profiles load the Qwen3.8 vision projector (`mmproj-Qwen3.8-27B-BF16.gguf`) **on the CPU**
-(`--no-mmproj-offload`), so the full context stays on the GPU. On the GPU the projector made the 104K setup spill
-into system RAM (25 s per screenshot, 44 t/s after); on the CPU a 1280×720 screenshot takes ~13 s, costs ~920
-tokens of context, and generation stays at ~65 t/s. Images are capped at 2048 tokens (`--image-max-tokens`).
+`q4-b` loads its vision encoder into VRAM on the first picture (a 1280×720 test page with an answer at effort low:
+~3 s). `flash` keeps its encoder on the GPU only while pictures come in (it borrows ~0.8 GB from the expert cache
+and returns it 60 s after the last one). A custom `.gguf` profile sees images with an `mmproj` in its `args`.
 
 - attach in the prompt: `look at @shot.png and fix the layout` (or `@"C:\path with spaces\photo.jpg"`)
 - or let the agent open one: the `Read` tool shows `.png .jpg .jpeg .webp .gif .bmp` files to the model
@@ -110,9 +107,9 @@ and the next `afk` reuses it). Override or add profiles in `~/.afkllm/cli.json`:
 
 ```json
 {
-  "defaultProfile": "q38",
+  "defaultProfile": "q4-b",
   "llamaServer": "C:\\Models\\llama.cpp\\b12063\\llama-server.exe",
-  "profiles": { "q38": { "ctx": 98304 } }
+  "profiles": { "q4-b": { "ctx": 262144 } }
 }
 ```
 
@@ -187,7 +184,7 @@ opencode, ...) on this PC:
   content, so a vision model sees what it generated or captured.
 
 One click for all of it: `scripts\harness.cmd` (desktop shortcut "AFKLLM + DeepSeek Harness") loads the default
-profile `q38` without asking (`-Ask` asks, `-Model q38-128k` picks one; `afk models` lists them), makes it the
+profile (`q4-b`, else `flash`) without asking (`-Ask` asks, `-Model flash` picks one; `afk models` lists them), makes it the
 default for new Harness chats, and starts DeepSeek Harness (it also sets `AFKLLM_API_KEY=local` for the user, which
 the Harness provider needs). It opens two windows:
 
@@ -218,7 +215,8 @@ offline translator, nothing to Microsoft: the profile points the Harness transla
 `http://127.0.0.1:18300/translate/translatetext`, and `afk api` answers that endpoint in the Edge protocol
 (`src/core/translate.ts`) by forwarding to `scripts/mt-server.py`, a CPU worker it starts on the first request and
 that exits after 15 min idle. Models: OPUS-MT tc-big en→zle (with `>>rus<<`) and zle→en (Helsinki-NLP, CC-BY 4.0)
-converted to CTranslate2 int8 (235 MB each, `C:\Models\mt`), 2 threads at idle priority, beam 2. Code spans, paths,
+converted to CTranslate2 int8 (235 MB each, `C:\Models\mt`), 4 threads at idle priority, beam 2 (4 threads: a reasoning
+block in ~2 s instead of ~3.4 s with 2, Qwen4 on Basalt keeps its speed; beam 1 is faster still but mistranslates). Code spans, paths,
 file names, identifiers and symbols the model has no tokens for are swapped for placeholders and put back; a
 sentence whose placeholder got lost stays in English. About 600 characters per 0.7 s; while it translates, the
 Flash-Next decode on Strata (which uses the CPU for MoE experts) runs ~12 % slower (measured 48 → 42 t/s at 1 and 2
@@ -228,8 +226,8 @@ chat's session and they go with it. Setup once: `scripts\mt-setup.cmd` (venv in 
 Not installed → 503, Harness shows the original. `harness-watch.mjs --en` shows the original.
 
 Switching models: `afk api` loads the profile a chat request names as its `model` (a profile name, or a `.gguf`
-path = the first profile using that file). DeepSeek Harness lists `q38` (104K), `q38-128k`, `q38-160k` and `flash` in its
-model picker; choosing one reloads llama-server (~10-20 s; `flash` ~60-80 s; the conversation is re-read) while requests wait. Image
+path = the first profile using that file). DeepSeek Harness lists `q4-b` (512K) and `flash` (256K) in its
+model picker; choosing one swaps the engine (`q4-b` ~55 s, `flash` ~60-80 s; the conversation is re-read) while requests wait. Image
 generation and switches take turns on the GPU. `GET /v1/models` lists the profiles with the loaded one marked.
 
 In DeepSeek Harness, search runs through the harness's own `web_search` tool, so it gets the harness's search card
@@ -322,7 +320,7 @@ when its running turn ends): `low` by default (an answer in ~5-18 s), `/screen e
 (saved in `~/.afkllm/screen.json`, config `effort`), `/screen high [question]` sets it for one capture. Capture is `capture.ps1` (GDI, no
 modules): the window's area of the screen, or the window drawing itself (`PrintWindow`) when it is behind Harness on
 the same monitor. Exclusive-fullscreen games can come out black: run them borderless/windowed. The temporary PNG
-(%TEMP%\afkllm-screen) is deleted once it is in the chat. Needs a model with image input (flash, q38). Tests:
+(%TEMP%\afkllm-screen) is deleted once it is in the chat. Needs a model with image input (q4-b, flash). Tests:
 `node --test harness/dsh-screen-afkllm/index.test.mjs`.
 
 ## Design notes

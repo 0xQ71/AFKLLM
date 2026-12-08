@@ -512,8 +512,8 @@ test('harness search: /mcp?exclude hides tools, /search validates, the dsh provi
 test('afk api model switch: onChat sees the requested model before the request goes on, sampling follows the profile', async () => {
   const { startLanProxy, profileForModel, BUILTIN_PROFILES } = await import('../src/core/server')
   // a profile name, a .gguf path (the first profile using that file), or nothing
-  assert.equal(profileForModel('q38-160k', BUILTIN_PROFILES), 'q38-160k')
-  assert.equal(profileForModel(BUILTIN_PROFILES.q38.model.toUpperCase(), BUILTIN_PROFILES), 'q38')
+  assert.equal(profileForModel('q4-b', BUILTIN_PROFILES), 'q4-b')
+  assert.equal(profileForModel(BUILTIN_PROFILES.flash.model.toUpperCase(), BUILTIN_PROFILES), 'flash')
   assert.equal(profileForModel('gpt-4o', BUILTIN_PROFILES), undefined)
   assert.equal(profileForModel(undefined, BUILTIN_PROFILES), undefined)
 
@@ -538,12 +538,12 @@ test('afk api model switch: onChat sees the requested model before the request g
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] }),
   })
   try {
-    assert.equal(((await (await post('q38')).json()) as { temperature: number }).temperature, 0.6)
+    assert.equal(((await (await post('q4-b')).json()) as { temperature: number }).temperature, 0.6)
     assert.equal(((await (await post('other')).json()) as { temperature: number }).temperature, 1.0, 'sampling read after the switch')
     const bad = await post('boom')
     assert.equal(bad.status, 503)
     assert.match(((await bad.json()) as { error: { message: string } }).error.message, /not found/)
-    assert.deepEqual(seen, ['q38', 'other', 'boom'])
+    assert.deepEqual(seen, ['q4-b', 'other', 'boom'])
   } finally {
     proxy.stop()
     upstream.close()
@@ -588,4 +588,21 @@ test('harness MCP images=path: generate_image returns the path and a read_image 
     await client.close().catch(() => {})
     proxy.stop()
   }
+})
+
+test('proxy names the answering model at the end of the system message, once, without touching the rest', async () => {
+  const { rewriteChatBody, modelIdentity } = await import('../src/core/server')
+  const id = modelIdentity('Qwen4-35B-A3B NVFP4 (Basalt) @512K')
+  const run = (b: object) => JSON.parse(rewriteChatBody(Buffer.from(JSON.stringify(b)), 'application/json', undefined, undefined, undefined, id).toString())
+  const a = run({ messages: [{ role: 'system', content: 'You are AFKLLM.' }, { role: 'user', content: 'какая ты модель?' }] })
+  assert.equal(a.messages[0].content, 'You are AFKLLM.\n\n' + id)
+  assert.equal(a.messages[1].content, 'какая ты модель?')
+  assert.deepEqual(run(a).messages, a.messages, 'a second pass adds nothing')
+  const parts = run({ messages: [{ role: 'system', content: [{ type: 'text', text: 'X' }] }, { role: 'user', content: 'hi' }] })
+  assert.equal(parts.messages[0].content.at(-1).text, id)
+  const none = run({ messages: [{ role: 'user', content: 'hi' }] })
+  assert.deepEqual(none.messages[0], { role: 'system', content: id })
+  assert.ok(id.includes('Qwen4-35B-A3B'))
+  const raw = Buffer.from(JSON.stringify({ messages: [{ role: 'system', content: 'S' }] }))
+  assert.equal(rewriteChatBody(raw, 'application/json'), raw, 'no identity, no sampling: the body is untouched')
 })

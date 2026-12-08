@@ -3,7 +3,6 @@
 #   scripts\setup.cmd                 recommended model for this PC (asks before big downloads and installs)
 #   scripts\setup.cmd -Model q4-b     Qwen4-35B-A3B NVFP4 on Basalt (RTX 50xx 16 GB + 64 GB RAM): ~34 GB download
 #   scripts\setup.cmd -Model flash    Qwen3.8-Flash-Next on Strata (64 GB RAM): ~72 GB download
-#   scripts\setup.cmd -Model q38      Qwen3.8 27B on the GPU (16 GB VRAM): see README "Рекомендуемая модель"
 #   scripts\setup.cmd -Yes            no questions
 param([string]$Model = '', [switch]$Yes, [string]$ModelsDir = '')
 $ErrorActionPreference = 'Stop'
@@ -35,12 +34,11 @@ Write-Host ("  ОЗУ {0} ГБ, лимит выделения (ОЗУ + подк
 if (-not $gpu) { throw 'Нужна видеокарта NVIDIA (CUDA): обе модели работают на ней.' }
 
 $blackwell = $cap -ge 12.0
-$rec = if ($blackwell -and $ramGb -ge 60 -and $vramMb -ge 15000) { 'q4-b' } elseif ($ramGb -ge 60 -and $vramMb -ge 11000) { 'flash' } elseif ($vramMb -ge 15000) { 'q38' } else { '' }
+$rec = if ($blackwell -and $ramGb -ge 60 -and $vramMb -ge 15000) { 'q4-b' } elseif ($ramGb -ge 60 -and $vramMb -ge 11000) { 'flash' } else { '' }
 switch ($rec) {
   'q4-b' { Ok 'рекомендую q4-b: Qwen4-35B-A3B NVFP4 на Basalt, контекст 512K, ~190 т/с; второй профиль flash (Strata) можно поставить потом' }
   'flash' { Ok 'рекомендую flash: Qwen3.8-Flash-Next на Strata, контекст 256K, самая сильная и быстрая модель для этого ПК' }
-  'q38' { Ok 'рекомендую q38: Qwen3.8 27B целиком на видеокарте, контекст 104K (для flash нужно 64 ГБ ОЗУ)' }
-  default { Warn 'для готовых профилей нужно 16 ГБ видеопамяти (или 12+ ГБ и 64 ГБ ОЗУ для flash); свой профиль — в ~/.afkllm/cli.json' }
+  default { Warn 'для готовых профилей нужно 64 ГБ ОЗУ и видеокарта от 12 ГБ (flash) или RTX 50xx 16 ГБ (q4-b); свой профиль — в ~/.afkllm/cli.json' }
 }
 if (-not $Model) { $Model = $rec }
 if (-not $Model) { exit 1 }
@@ -92,14 +90,13 @@ if ($Model -eq 'q4-b') {
     & cmd.exe /c "`"$root\scripts\strata-setup.cmd`""
     if ($LASTEXITCODE) { throw 'strata-setup не удался' }
   } else { Ok 'пресет Strata afk-flash готов' }
-} elseif ($Model -eq 'q38') {
-  Step 'Модель q38'
-  $q = Join-Path $ModelsDir 'baa-ai__Qwen3.8-27B-RAM-13GB-GGUF\Qwen3.8-27B-RAM-13GB-MTP-o5.gguf'
-  if (Test-Path $q) { Ok "модель есть: $q" } else { Warn 'соберите файл модели по README, раздел «Рекомендуемая модель» (скачать + склеить MTP)' }
-  $ls = Join-Path $ModelsDir 'llama.cpp\b12063\llama-server.exe'
-  if (Test-Path $ls) { Ok 'llama.cpp b12063 есть' } elseif (Ask 'Скачать llama.cpp b12063 и всё для картинок?') {
-    & python -u (Join-Path $root 'scripts\stage0\download-models.py') --root $ModelsDir
-  }
+} else { throw "нет такой модели: $Model (есть q4-b и flash)" }
+
+# image generation (/image, generate_image): ComfyUI + Qwen-Image 2.1, with llama.cpp for your own .gguf profiles
+Step 'Генерация картинок (по желанию)'
+if (Test-Path 'C:\ComfyUI') { Ok 'ComfyUI есть (C:\ComfyUI)' } elseif (Ask 'Скачать ComfyUI, Qwen-Image 2.1 и llama.cpp b12063 (генерация картинок)?') {
+  & python -u (Join-Path $root 'scripts\stage0\download-models.py') --root $ModelsDir
+  if ($LASTEXITCODE) { Warn 'загрузка не закончилась: запустите setup ещё раз, докачает' }
 }
 
 # the model new sessions start on (afk picks flash by itself when it is ready; this pins the choice)

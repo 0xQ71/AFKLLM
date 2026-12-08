@@ -1,7 +1,7 @@
 // Offline translation inside afk api: DeepSeek Harness reasoning English → Russian, and /image prompts Russian → English.
 // afk api answers POST /translate/translatetext in the Microsoft Edge (Bing) protocol that Harness' translator plugin
 // speaks (its `bingEndpoint` points here), and forwards to scripts/mt-server.py: OPUS-MT through CTranslate2 int8 on
-// the CPU (2 threads, idle priority, no GPU). The worker is started on the first request, restarted if it died, and
+// the CPU (4 threads, idle priority, no GPU). The worker is started on the first request, restarted if it died, and
 // exits by itself after 15 min without requests. Nothing is sent outside this PC; the texts are not logged.
 // Setup (venv + models): scripts\mt-setup.cmd. Missing setup → 503 with the reason (Harness shows the original).
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -32,7 +32,10 @@ export function defaultTranslator(): TranslatorConfig {
       'ru-en': join(MODELS, 'mt', 'opus-mt-tc-big-zle-en-ct2-int8'),
     },
     port: 18302,
-    threads: 2,
+    // 2026-12-08, 309 sentences of real Harness reasoning on a 5700X: 2 threads 3.4 s a block, 4 threads 1.9-2.4 s
+    // (beam 2 both, the same text), 6-8 barely faster; Qwen4 on Basalt kept its decode speed at 4 threads (noise only).
+    // The GPU is no option: the model leaves < 1 GB of VRAM, a CUDA context alone takes 0.3-0.5 GB.
+    threads: 4,
   }
 }
 

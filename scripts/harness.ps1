@@ -2,15 +2,15 @@
 # progress, scripts\afk-llama.ps1) and "AFKLLM: прокси" (afk api: /v1, MCP tools, search, image generation).
 #   scripts\harness.cmd                 asks which model to load: one key (1, 2, ...); Enter or 10 s = the model loaded last
 #                                       (~/.afkllm/last-model, written by afk api; else the default: q4-b with Basalt set
-#                                       up, else flash with 64 GB RAM and Strata, else q38) + Harness
+#                                       up, else flash with 64 GB RAM and Strata) + Harness
 #   scripts\harness.cmd -NoAsk          no question: the model loaded last (else the default)
-#   scripts\harness.cmd -Model q38-128k this profile (list: scripts\afk.cmd models)
+#   scripts\harness.cmd -Model flash    this profile (list: scripts\afk.cmd models)
 #   scripts\harness.cmd -Watch          ...and a window that shows what the agent is doing (scripts/harness-watch.mjs)
 #   scripts\harness.cmd -NoHarness      only the model
 # The chosen model also becomes the default for new Harness chats; the Harness model picker switches it later
 # (afk api reloads llama with the profile a request names).
-# Settings live in one place each: sampling / context / llama flags in src/core/server.ts (profile q38: temp 0.6,
-# top_p 0.95, top_k 20, min_p 0, presence 0, thinking always on, 16K thinking per step), the Harness side in
+# Settings live in one place each: sampling / context / engine flags in src/core/server.ts (sampling, thinking always
+# on, the thinking budget per step), the Harness side in
 # ~/.dsh/profiles/desktop/cordis.patch.yml (provider afkllm, compaction, MCP tools) and ~/.dsh/AGENTS.md (agent rules).
 param([string]$Model = '', [switch]$Ask, [switch]$NoAsk, [switch]$Watch, [switch]$NoHarness, [int]$Port = 18300)
 $ErrorActionPreference = 'Stop'
@@ -67,13 +67,12 @@ if (-not $Model) { $Model = $def }
 $chosen = $profiles | Where-Object { $_.name -eq $Model } | Select-Object -First 1
 if (-not $chosen -and $Model -notmatch '\.gguf$') { throw "нет такого профиля: $Model (есть: $(($profiles | ForEach-Object { $_.name }) -join ', '))" }
 
-# New Harness chats start on the chosen model. The q38 entry keeps the .gguf path as its id (older sessions use it).
+# New Harness chats start on the chosen model.
 # The same for the profile "web" of remote access (afk remote), if it is set up.
 foreach ($patch in $harnessPatch, (Join-Path $env:USERPROFILE '.dsh\profiles\web\cordis.patch.yml')) {
   if (-not $chosen -or -not (Test-Path $patch)) { continue }
   $text = [IO.File]::ReadAllText($patch)
-  # (a profile installed from the current harness\dsh-profile names the q38 entry "q38", older ones the .gguf path)
-  $id = if ($chosen.name -eq 'q38' -and $text -notmatch '(?m)^\s+- id: q38\s*$') { $chosen.model } else { $chosen.name }
+  $id = $chosen.name
   $rx = New-Object Text.RegularExpressions.Regex('(?ms)(^- id: agent-default-model\b.*?^\s+model: )[^\r\n]*')
   $new = $rx.Replace($text, [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Groups[1].Value + $id }, 1)
   if ($new -ne $text) { [IO.File]::WriteAllText($patch, $new, (New-Object Text.UTF8Encoding $false)) }
@@ -100,8 +99,8 @@ function Wait-Up([int]$p, [string]$what, [string]$window) {
   Write-Host "`r$what`: готово за $t с          "
 }
 
-# Remote access (afk remote setup done): the gateway https://<name>:<port>/ (quick chat + the agent) for a phone or
-# another PC over the internet, hidden, with its own `dsh web`. scripts\afk-stop.ps1 stops it again.
+# Remote access (afk remote setup done): the gateway https://<name>:<port>/ for a phone or another PC over the internet,
+# hidden; it opens the Harness app of this PC there (the same process). scripts\afk-stop.ps1 stops it again.
 $remoteLauncher = Join-Path $env:USERPROFILE '.afkllm\remote\serve.vbs'
 $remoteState = Join-Path $env:USERPROFILE '.afkllm\remote\state.json'
 $rs = if (Test-Path $remoteState) { Get-Content $remoteState -Raw | ConvertFrom-Json } else { $null }

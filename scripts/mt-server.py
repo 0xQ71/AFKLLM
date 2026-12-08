@@ -7,7 +7,7 @@ worker on the first request and forwards /translate/translatetext to it (src/cor
   POST /forget                                    drop the in-memory cache
   GET  /health                                    {"ok": true, ...} (counters only, never texts)
 
-OPUS-MT (Marian) through CTranslate2 int8 on the CPU: no GPU, 2 threads, idle priority, so the local LLM (which also
+OPUS-MT (Marian) through CTranslate2 int8 on the CPU: no GPU, 4 threads, idle priority, so the local LLM (which also
 uses the CPU for MoE experts) keeps its speed. Nothing is written to disk and no text is logged: English -> Russian
 results stay in an in-memory cache until the worker exits (Harness itself keeps a chat's translations inside that
 chat); Russian -> English (image prompts) is never cached at all. Code spans, paths, file names and identifiers
@@ -303,7 +303,7 @@ def main() -> None:
                     help="CTranslate2 OPUS-MT folder (model.bin, source.spm, target.spm) for a direction; repeatable")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=18302)
-    ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--beam", type=int, default=2)
     ap.add_argument("--cache-size", type=int, default=20000, help="sentences kept in memory (English -> Russian only)")
     ap.add_argument("--idle-exit", type=int, default=900, help="exit after this many seconds without requests (0 = never)")

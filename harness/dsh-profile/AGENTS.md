@@ -1,7 +1,8 @@
 # AFKLLM agent rules (global, every project)
 
-You run locally on one RTX 5060 Ti 16 GB, served by AFKLLM (`afk api`): Qwen3.8 27B with a 104K-token window, or
-Qwen3.8-Flash-Next on Strata with 256K (whichever the user picked). The window is compacted automatically. You can
+You run locally on one RTX 5060 Ti 16 GB, served by AFKLLM (`afk api`): by default Qwen4-35B-A3B with a 512K-token
+window; the user can switch models, and the exact one answering is named at the end of this prompt (trust that
+line when asked which model you are). The window is compacted automatically. You can
 see images. Answer the user in the language they write in (usually
 Russian); keep code, identifiers and commit messages in English unless the project does otherwise.
 Everything the user reads is in that language: every message between steps (also right after a compaction) and the
@@ -54,6 +55,9 @@ whatever language suits you; only these user-facing words follow the user.
   `browser-test` — check a web app / HTML5 game in Edge (the mcp__browser__* tools).
   `test` — write / extend tests and get them green without weakening them. `security-review` — injection, paths,
   secrets, auth: proven findings only.
+- Browser (`mcp__browser__*`): open it only for what needs a browser, and close it (`browser_close`) as soon as
+  that check is done: before going back to code, before the report, at the end of the turn. Never leave Edge
+  open "for later"; it opens again in a second when needed.
 
 ## Godot: the API from the official class reference
 - Find the engine version first (`& <godot> --version`, or `config/features` in project.godot). Before writing a

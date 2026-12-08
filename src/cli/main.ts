@@ -8,14 +8,14 @@
 //   afk serve --stdio           headless core: NDJSON commands on stdin, events on stdout
 //   afk api                     backend for an external harness: llama-server on /v1 + AFKLLM tools on /mcp
 //
-// Model: --model <profile|file.gguf> starts llama-server (profiles: q38, q38-128k, q38-160k, flash = Qwen3.8-Flash-Next on Strata, or ~/.afkllm/cli.json),
+// Model: --model <profile|file.gguf> starts the model (profiles: q4-b = Qwen4-35B-A3B on Basalt, flash = Qwen3.8-Flash-Next on Strata, or ~/.afkllm/cli.json),
 //        --url http://127.0.0.1:8080 uses a running llama-server instead.
 import { createInterface } from 'node:readline'
 import { existsSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { Agent } from '../core/agent'
 import { LlmClient } from '../core/llm'
-import { CONFIG_DIR, defaultProfileName, ensureServer, lanIPv4, lastModel, loadConfig, profileForModel, profiles, rememberModel, startLanProxy, type ModelProfile, type RunningServer } from '../core/server'
+import { CONFIG_DIR, defaultProfileName, ensureServer, lanIPv4, lastModel, loadConfig, modelIdentity, profileForModel, profiles, rememberModel, startLanProxy, type ModelProfile, type RunningServer } from '../core/server'
 import { imageGenMissing } from '../core/imagegen'
 import { mcpRoute, searchRoute } from '../core/harness'
 import { TranslatorWorker, translateRoutes, translatorMissing } from '../core/translate'
@@ -66,7 +66,7 @@ Options:
   -p, --print               run the prompt non-interactively and print the result
   --auto                    AUTO MODE: act without asking (risky actions still ask / are refused)
   --mode <m>                default | acceptEdits | plan | auto
-  -m, --model <profile|gguf> model profile (q38, q38-128k, q38-160k, flash) or a .gguf path
+  -m, --model <profile|gguf> model profile (q4-b, flash) or a .gguf path
   --url <url>               use a running llama-server instead of starting one
   --ctx <n>                 context size when starting llama-server
   --port <n>                llama-server port (default 18300)
@@ -417,6 +417,7 @@ async function serveApi(a: Args): Promise<number> {
     sampling: () => conn.profile?.sampling,
     effortBudgets: () => conn.profile?.effortBudgets,
     efforts: () => conn.profile?.efforts,
+    identity: () => conn.profile ? modelIdentity(conn.profile.label) : undefined,
     gate: () => gate ?? Promise.resolve(),
     onChat,
     routes: {

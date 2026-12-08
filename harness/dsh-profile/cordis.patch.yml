@@ -3,7 +3,7 @@
 # overrides, disables, and insert lists; `!!js` expressions allowed).
 #
 # AFKLLM setup. Backend: `afk api` (scripts\afk.cmd api, or scripts\harness.cmd) =
-#   http://127.0.0.1:18300/v1   llama-server, Qwen3.8 27B + MTP @104K, vision projector (mmproj, CPU),
+#   http://127.0.0.1:18300/v1   Basalt, Qwen4-35B-A3B @512K (model `q4-b`, the default),
 #                               or Strata, Qwen3.8-Flash-Next @256K (model `flash`, 64 GB RAM)
 #   http://127.0.0.1:18300/mcp  AFKLLM tools: generate_image (Qwen-Image 2.1, GPU swap), screenshot
 #   http://127.0.0.1:18300/search  keyless multi-engine search behind the harness's own web_search (plugin
@@ -41,71 +41,8 @@
           # survives a restart of `afk api` (the model reloads in ~10 s)
           maxRetries: 8
         models:
-          # afk api loads the profile a request names: picking another model here reloads llama (~10-20 s)
+          # afk api loads the profile a request names: picking another model here swaps the engine (~10-80 s)
           # and the conversation is re-read. An id may also be a .gguf path (the first profile using that file).
-          - id: q38
-            name: Qwen 3.8 27B · 104K · fast (q38)
-            contextWindow: 106496
-            # one step = up to 16K thinking (llama-server --reasoning-budget 16384) + the answer / tool call
-            maxTokens: 24576
-            input: [text, image]
-            # thinking is always on; the Qwen3.8 template knows low / medium / xhigh
-            reasoningEfforts:
-              low: low
-              medium: medium
-              high: xhigh
-            compat:
-              thinkingFormat: chat-template
-              chatTemplateKwargs:
-                enable_thinking: true
-                # keep earlier thinking in the prompt: stable prefix (KV reuse) and the model keeps its train of thought
-                preserve_thinking: true
-                reasoning_effort:
-                  $var: thinking.effort
-              supportsReasoningEffort: false
-              supportsDeveloperRole: false
-              supportsStrictMode: false
-              maxTokensField: max_tokens
-          - id: q38-128k
-            name: Qwen 3.8 27B · 128K · ~1/3 slower (q38-128k)
-            contextWindow: 131072
-            maxTokens: 24576
-            input: [text, image]
-            reasoningEfforts:
-              low: low
-              medium: medium
-              high: xhigh
-            compat:
-              thinkingFormat: chat-template
-              chatTemplateKwargs:
-                enable_thinking: true
-                preserve_thinking: true
-                reasoning_effort:
-                  $var: thinking.effort
-              supportsReasoningEffort: false
-              supportsDeveloperRole: false
-              supportsStrictMode: false
-              maxTokensField: max_tokens
-          - id: q38-160k
-            name: Qwen 3.8 27B · 160K · no MTP, ~2x slower (q38-160k)
-            contextWindow: 163840
-            maxTokens: 24576
-            input: [text, image]
-            reasoningEfforts:
-              low: low
-              medium: medium
-              high: xhigh
-            compat:
-              thinkingFormat: chat-template
-              chatTemplateKwargs:
-                enable_thinking: true
-                preserve_thinking: true
-                reasoning_effort:
-                  $var: thinking.effort
-              supportsReasoningEffort: false
-              supportsDeveloperRole: false
-              supportsStrictMode: false
-              maxTokensField: max_tokens
           # Qwen3.8-Flash-Next (512-expert MoE) on the Strata engine: experts in GPU + RAM, 55-80 t/s, 750-1850 t/s
           # prompt, its native 256K window (decode still ~60 t/s at 200K deep). Switching to or from it takes ~60-80 s
           # (47 GB of weights are read into RAM). Compaction starts at min(0.8 W, W - O - 6144) = ~210K tokens.
@@ -158,7 +95,7 @@
   name: "@deepseek-ai/dsh-agent-default-model"
   config:
     provider: afkllm
-    model: q38
+    model: q4-b
     reasoningEffort: high
 
 # Session title: one LLM request per new chat, on its first message (first-prompt provider), in the message's
@@ -192,7 +129,7 @@
 # The AFKLLM agent preset (default for new sessions): the shipped `standard` preset, plus
 #   - AFKLLM MCP tools (generate_image, screenshot),
 #   - web_search / web_fetch of the harness, searching through AFKLLM (no account, no keys),
-#   - compaction sized for local windows (the default 64K headroom would compact the 104K q38 at ~6K tokens).
+#   - compaction sized for local windows (the default 64K headroom is too much for a local window).
 - insert:
     - id: preset-afkllm
       name: '@deepseek-ai/dsh-agent-preset'
@@ -208,7 +145,7 @@
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: >-
-                You are AFKLLM, a careful local coding agent (a Qwen3.8 model with vision) working on the user's
+                You are AFKLLM, a careful local coding agent (a local Qwen model with vision) working on the user's
                 Windows PC. You think before every step, verify facts with tools instead of guessing, and finish
                 long tasks end to end.
           - &afk_agent_instructions
