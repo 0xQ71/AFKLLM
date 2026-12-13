@@ -28,7 +28,7 @@
 
 **Локальный ИИ-агент для кода на Windows**: модель, зрение, генерация картинок и веб-поиск на вашей видеокарте.
 
-**Текущая версия: `0.6.2-20261208`.**
+**Текущая версия: `0.6.3-20261213`.**
 
 </div>
 
@@ -153,7 +153,7 @@ DeepSeek Harness, а AFKLLM между ними. Так работает авт�
 | Видеокарта | `q4-b`: RTX 50xx от 16 ГБ; `flash`: NVIDIA от 12 ГБ | RTX 5060 Ti 16 ГБ |
 | ОЗУ | 64 ГБ; для `flash` ОЗУ + подкачка от ~96 ГБ | 64 ГБ DDR4 |
 | Диск | `q4-b` ~35 ГБ, `flash` ~75 ГБ; лучше NVMe | NVMe |
-| Программы | [DeepSeek Harness Desktop](#обновления), Node.js 22, Git, Python 3.12+ | Harness 0.2.3-alpha.3, Basalt 0.7.1, Strata 0.2.28 |
+| Программы | [DeepSeek Harness Desktop](#обновления), Node.js 22, Git, Python 3.12+ | Harness 0.3.0-rc.1, Basalt 0.7.3, Strata 0.2.30 |
 
 Модель читается с диска при каждом запуске, поэтому загрузка занимает ~55 с (`q4-b`) или 55–80 с (`flash`) и
 зависит от скорости диска.
@@ -170,7 +170,7 @@ DeepSeek Harness, а AFKLLM между ними. Так работает авт�
    `setup` по порядку:
    - проверяет железо;
    - для `q4-b` (`scripts\basalt-setup.cmd`):
-     - скачивает [Basalt](https://github.com/jesdga95/basalt) 0.7.1 (MIT, в `C:\Tools\basalt`, без прав
+     - скачивает [Basalt](https://github.com/jesdga95/basalt) 0.7.3 (MIT, в `C:\Tools\basalt`, без прав
        администратора) и пак Qwen4 (~34 ГБ, 8 потоков, с докачкой и проверкой SHA-256);
      - создаёт окружение Python для сервера;
      - кладёт рядом CUDA 13 (cudart, cuBLAS) из pip-пакетов NVIDIA;
@@ -283,15 +283,15 @@ scripts\afk.cmd remote password             # логин, пароль и QR-к�
 
 ## Обновления
 
-- **Basalt**: AFKLLM проверен с 0.7.1. Новая версия: поменяйте `BASALT_TAG` в `scripts/stage0/download-models.py` и
+- **Basalt**: AFKLLM проверен с 0.7.3. Новая версия: поменяйте `BASALT_TAG` в `scripts/stage0/download-models.py` и
   запустите `scripts\basalt-setup.cmd`. Он поставит версию рядом и переключит `C:\Tools\basalt\current`; откат —
   вернуть тег и запустить снова.
 - **Strata**: `strata update`, затем `scripts\strata-setup.cmd`, чтобы пресет подстроился под новый движок.
-  AFKLLM запускает активную версию Strata, откат — `strata components rollback`. Проверено со Strata 0.2.23
-  (движок 0.1.70).
-- **DeepSeek Harness**: AFKLLM проверен с 0.2.3-alpha.3. Канал обновлений Harness по умолчанию теперь stable (на нём
-  версии старше), alpha ставится установщиком:
-  `https://download.deepseek.com/dsh-desk/bin/win-x64/deepseek-harness-0.2.3-alpha.3-win-x64.exe`.
+  AFKLLM запускает активную версию Strata, откат — `strata components rollback`. Проверено со Strata 0.2.30
+  (движок 0.1.73).
+- **DeepSeek Harness**: AFKLLM проверен с 0.3.0-rc.1. Канал обновлений Harness по умолчанию stable (на нём
+  версии могут быть старше), эта ставится установщиком:
+  `https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.1-win-x64.exe`.
   После обновления Harness: `powershell -File harness\install-profile.ps1` (и `-Profile web` для удалённого доступа).
 - **AFKLLM**: `git pull; npm install`, затем `harness\install-profile.ps1`. Что изменилось: [CHANGELOG.md](CHANGELOG.md).
 
@@ -420,7 +420,7 @@ scripts\afk.cmd remote password             # логин, пароль и QR-к�
 
 | Профиль | Модель | Контекст | Скорость и качество |
 |---|---|---|---|
-| **`q4-b`** (по умолчанию на RTX 50xx и 64 ГБ ОЗУ) | Qwen4-35B-A3B NVFP4 (пак [jesdga/Qwen4-35B-A3B-Basalt](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt), 34,4 ГБ, драфтер DFlash 2) на [Basalt](https://github.com/jesdga95/basalt) 0.7.1 | **512K** | **рекомендуется**: генерация 125–260 т/с (на 440K — 117), чтение промпта 6500–7400 т/с; код 23/24, скриншоты 25/25, агент в Harness 15/15 и 8/8; 8/8 фактов на 383K. 12,9 ГБ видеопамяти + ~17 ГБ ОЗУ, загрузка ~55 с |
+| **`q4-b`** (по умолчанию на RTX 50xx и 64 ГБ ОЗУ) | Qwen4-35B-A3B NVFP4 (пак [jesdga/Qwen4-35B-A3B-Basalt](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt), 34,4 ГБ, драфтер DFlash 2) на [Basalt](https://github.com/jesdga95/basalt) 0.7.3 | **512K** | **рекомендуется**: генерация 125–260 т/с (на 128K — ~134), чтение промпта 7700–8500 т/с; код 23/24, скриншоты 25/25, агент в Harness 15/15 и 8/8; 8/8 фактов на 383K. 12,9 ГБ видеопамяти + ~17 ГБ ОЗУ, загрузка ~55 с |
 | **`flash`** (по умолчанию при 64 ГБ ОЗУ без RTX 50xx) | Qwen3.8-Flash-Next IQ3_XXS (MoE, 47 ГБ весов) на [Strata](https://github.com/Niko1221/Strata) | **256K** (родной) | **без RTX 50xx, нужно 64 ГБ ОЗУ**: горячие эксперты в VRAM, остальные в ОЗУ на CPU; 55–85 t/s генерация (и на глубине 200K ~60), 750–1850 t/s чтение промпта (llama.cpp на этой модели: 18,5 и 300); needle 3/3 на 200K; мышление до 32K на шаг; агентная задача на 12 файлов и 23 теста в Harness за 7 мин |
 
 Свои модели `.gguf` (см. [свои профили](#4-своё-использование)) запускает llama.cpp **b12063** (CUDA 13.4) из
@@ -432,7 +432,7 @@ scripts\afk.cmd remote password             # логин, пароль и QR-к�
 
 1. Видеокарта Blackwell (RTX 50xx, compute capability 12.0) от 16 ГБ, свежий драйвер, 64 ГБ ОЗУ, Python 3.12+.
 2. `python -u scripts/stage0/download-models.py --basalt` скачивает:
-   - [Basalt v0.7.1](https://github.com/jesdga95/basalt/releases) для Windows в `C:\Tools\basalt\v0.7.1`;
+   - [Basalt v0.7.3](https://github.com/jesdga95/basalt/releases) для Windows в `C:\Tools\basalt\v0.7.3`;
    - пак `Qwen4-35B-A3B-NVFP4.basalt` (34,4 ГБ) в `C:\Models\jesdga__Qwen4-35B-A3B-Basalt\`.
 3. Ссылка `C:\Tools\basalt\current` на эту версию (`mklink /J`): AFKLLM запускает `current\bin\basalt.exe`.
 4. В папке версии: `py -3.12 -m venv .venv`, затем `.venv\Scripts\pip install -r requirements.txt`.
@@ -440,13 +440,14 @@ scripts\afk.cmd remote password             # логин, пароль и QR-к�
    pip-пакетов `nvidia-cuda-runtime==13.5.76` и `nvidia-cublas==13.11.0.59` (папка `nvidia/cu13/bin/x86_64` в колесе).
 
 Флаги профиля (`src/core/server.ts`), все подобраны замерами:
-- KV-кэш int8, n-gram таблица в ОЗУ;
+- KV-кэш nvfp4 (окно 512K занимает до 7,1 ГБ вместо 10,6 у int8), n-gram таблица в ОЗУ;
 - энкодер зрения грузится по запросу;
 - 2 запроса параллельно (чат + подагент);
 - потолок размышления 32K;
 - кэш разговоров 4 ГБ в ОЗУ и 12 ГБ на диске (`C:\Models\_kv\basalt`).
 
-Замеры и что не дало выигрыша: [docs/bench/2026-12-08-qwen4-basalt.md](docs/bench/2026-12-08-qwen4-basalt.md).
+Замеры и что не дало выигрыша: [Basalt 0.7.3, драфтеры и KV](docs/bench/2026-12-13-basalt-073.md),
+[выбор модели и окна](docs/bench/2026-12-08-qwen4-basalt.md).
 
 **Профиль `flash` (Strata)** — модель больше видеокарты, основная на ПК с 64 ГБ ОЗУ без RTX 50xx. Всё ниже делает
 `scripts\setup.cmd -Model flash`; вручную:
@@ -466,7 +467,7 @@ scripts\afk.cmd remote password             # логин, пароль и QR-к�
 3. [Strata Terminal](https://github.com/Niko1221/Strata) (MIT; ставится в `%LOCALAPPDATA%\Strata`, без прав
    администратора, PATH не трогает): `irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex`.
    Затем один раз `scripts\strata-setup.cmd`: подготовка модели на месте (+1,7 ГБ), загрузка движка и драфтера
-   DFlash2, полный подбор настроек (15–50 мин), пресет `afk-flash`. Проверено со Strata 0.2.23 (движок 0.1.70).
+   DFlash2, полный подбор настроек (15–50 мин), пресет `afk-flash`. Проверено со Strata 0.2.30 (движок 0.1.73).
    Обновление Strata: `strata update`, затем снова `scripts\strata-setup.cmd` (пресет подстраивается под новый движок).
 4. `scripts\harness.cmd` (или `afk api`): при 64 ГБ ОЗУ, готовой Strata и без Basalt профиль `flash` выбирается сам. Загрузка
    ~60–80 с. AFKLLM запускает сервер Strata на порту 18301 вместо llama-server, поэтому прокси, смена модели и
@@ -483,7 +484,7 @@ scripts\afk.cmd remote password             # логин, пароль и QR-к�
 | Файл | Что это |
 |------|---------|
 | `afk.exe` | CLI и бэкенд одним файлом: `afk`, `afk api`, `afk llama`, `afk models`, `afk remote`, `afk serve`. Node.js не нужен |
-| `AFKLLM-0.6.2-20261208-x64-setup.exe` | Desktop-приложение (NSIS: папка установки, ярлыки, меню «Пуск») |
+| `AFKLLM-0.6.3-20261213-x64-setup.exe` | Desktop-приложение (NSIS: папка установки, ярлыки, меню «Пуск») |
 
 Модели, llama.cpp и ComfyUI в установщики не входят:
 
