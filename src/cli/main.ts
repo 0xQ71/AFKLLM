@@ -418,6 +418,7 @@ async function serveApi(a: Args): Promise<number> {
     effortBudgets: () => conn.profile?.effortBudgets,
     efforts: () => conn.profile?.efforts,
     identity: () => conn.profile ? modelIdentity(conn.profile.label) : undefined,
+    scriptFilter: () => conn.profile?.scriptFilter,
     gate: () => gate ?? Promise.resolve(),
     onChat,
     routes: {

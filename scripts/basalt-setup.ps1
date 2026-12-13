@@ -16,7 +16,7 @@ $base = 'C:\Tools\basalt'
 $tag = ([regex]::Match((Get-Content (Join-Path $root 'scripts\stage0\download-models.py') -Raw), 'BASALT_TAG = "([^"]+)"')).Groups[1].Value
 $home_ = Join-Path $base $tag
 $pack = Join-Path $ModelsDir 'jesdga__Qwen4-35B-A3B-Basalt\Qwen4-35B-A3B-NVFP4.basalt'
-$CUDA_WHEELS = @('nvidia-cuda-runtime==13.5.76', 'nvidia-cublas==13.11.0.59')   # tested with Basalt v0.7.1
+$CUDA_WHEELS = @('nvidia-cuda-runtime==13.5.76', 'nvidia-cublas==13.11.0.59')   # tested with Basalt v0.7.3
 
 function Ok([string]$t) { Write-Host "  ✓ $t" -ForegroundColor Green }
 function Warn([string]$t) { Write-Host "  ! $t" -ForegroundColor Yellow }

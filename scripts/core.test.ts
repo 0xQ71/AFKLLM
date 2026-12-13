@@ -606,3 +606,21 @@ test('proxy names the answering model at the end of the system message, once, wi
   const raw = Buffer.from(JSON.stringify({ messages: [{ role: 'system', content: 'S' }] }))
   assert.equal(rewriteChatBody(raw, 'application/json'), raw, 'no identity, no sampling: the body is untouched')
 })
+
+test('script filter: asked for only where it cannot hold back wanted text', async () => {
+  const { rewriteChatBody, modelIdentity } = await import('../src/core/server')
+  const id = modelIdentity('Qwen4-35B-A3B NVFP4 (Basalt) @512K')
+  const run = (messages: object[], extra: object = {}, on = true, identity = id) =>
+    JSON.parse(rewriteChatBody(Buffer.from(JSON.stringify({ messages, reasoning_effort: 'high', ...extra })), 'application/json', undefined, undefined, undefined, identity, on).toString()).script_filter
+  const user = (content: unknown) => ({ role: 'user', content })
+  assert.equal(run([user('Объясни, что такое кэш')]), 'auto')
+  assert.equal(run([user('Объясни')], {}, false), undefined, 'an engine without the filter')
+  assert.equal(run([user('Объясни')], { script_filter: 'off' }), 'off', "the client's own choice stays")
+  assert.equal(run([user('hi'), { role: 'assistant', content: null }, { role: 'tool', content: 'plain English result' }]), 'auto', 'the identity keeps Cyrillic allowed')
+  assert.equal(run([user([{ type: 'text', text: 'hi' }])], {}, true, ''), undefined, 'no Cyrillic in the system message')
+  assert.equal(run([user('Исправь файл'), { role: 'tool', content: 'title: 你好' }]), undefined, 'foreign text in a file the model copies')
+  assert.equal(run([user('Переведи на китайский: доброе утро')]), undefined)
+  assert.equal(run([user('Translate into Korean: hi')]), undefined)
+  assert.equal(run([user('Перечитай тексты и убери китайские слова')]), 'auto', 'removing foreign words is not writing in that language')
+  assert.equal(run([user('Привет'), { role: 'assistant', content: 'Это 例子' }, user('Дальше')]), 'auto', 'a slip of the model does not switch it off')
+})

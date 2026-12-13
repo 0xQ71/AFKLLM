@@ -73,13 +73,28 @@ export function mergeEngineArgs(base: string[], over: Record<string, string | nu
 }
 
 /**
+ * A preset's launch config names files of the Control it was made with (cwd, data\expert-profile.bin), and
+ * `strata update` deletes old Controls: seen 2026-12-13, 0.1.70 gone after the update to 0.1.79 and the server stopped
+ * with "WinError 267". Point paths into a Control folder that is gone to the active one.
+ */
+export function retargetControl<T>(value: T, root: string = strataRoot(), gone: (dir: string) => boolean = (d) => !existsSync(d)): T {
+  if (typeof value === 'string') {
+    const m = /^(.*[\\/]components[\\/]control[\\/][^\\/]+)([\\/].*)?$/i.exec(value)
+    return (m && gone(m[1]) ? root + (m[2] ?? '') : value) as T
+  }
+  if (Array.isArray(value)) return value.map((v) => retargetControl(v, root, gone)) as T
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, retargetControl(v, root, gone)])) as T
+  return value
+}
+
+/**
  * Write the server config for one start: the preset's launch config + our overrides, port and context.
  * Returns the command that starts it (Strata's bundled Python, from its terminal folder).
  */
 export function strataCommand(spec: StrataSpec, opts: { port: number; host: string; ctx: number; configDir: string; logDir: string }): {
   exe: string; args: string[]; cwd: string; configPath: string
 } {
-  const base = JSON.parse(readFileSync(strataLaunchConfig(spec.preset), 'utf8')) as Record<string, unknown>
+  const base = retargetControl(JSON.parse(readFileSync(strataLaunchConfig(spec.preset), 'utf8')) as Record<string, unknown>)
   const cfg: Record<string, unknown> = { ...base }
   for (const [k, v] of Object.entries(spec.config ?? {})) {
     const old = cfg[k]

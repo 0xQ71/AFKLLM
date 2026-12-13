@@ -21,8 +21,19 @@ RTX 5060 Ti 16 GB, files under `C:\Models`):
 
 | profile | model | ctx | notes (stage 0, thinking on) |
 |---|---|---|---|
-| `q4-b` (default on RTX 50xx + 64 GB RAM) | Qwen4-35B-A3B NVFP4 (MoE, Basalt pack 34.4 GB, DFlash 2 drafter) on Basalt 0.7.1 | **512K** | 125–260 t/s decode (117 at 440K deep), 6500–7400 t/s prefill; code 23/24, screenshots 25/25, Harness agent 15/15 and 8/8; 8/8 facts at 383K |
+| `q4-b` (default on RTX 50xx + 64 GB RAM) | Qwen4-35B-A3B NVFP4 (MoE, Basalt pack 34.4 GB, DFlash 2 drafter) on Basalt 0.7.3 | **512K** | KV nvfp4; 125–260 t/s decode (~134 at 128K deep), 7700–8500 t/s prefill; code 23/24, screenshots 25/25, Harness agent 15/15 and 8/8; 8/8 facts at 383K |
 | `flash` (default with 64 GB RAM, no RTX 50xx) | Qwen3.8-Flash-Next IQ3_XXS (MoE, 47 GB of weights) on Strata | 256K (native) | **64 GB RAM**: 55–85 t/s (~60 at 200K deep), 750–1850 t/s prefill (llama.cpp b12063 on the same files: 18.5 / 300); needle 3/3 at 200K; Harness e2e: module + 18 tests in 94 s, a 12-file package + 23 tests + commit in 433 s |
+
+### `q4-b`: the script filter
+
+Qwen4 now and then slips a Chinese word into a Russian answer. Basalt 0.7.2+ can hold back letters of scripts a chat
+does not use (`script_filter: "auto"` in a request), but it looks only at the system message and the last turn, and in
+an agent's loop that turn is a tool result: after an English one it would hold back Cyrillic too. So `afk api` sends it
+per request (`wantsScriptFilter` in `src/core/server.ts`): only when the system message has Cyrillic (the line that
+names the model brings it), nothing in the chat or in files it read is in CJK, Hangul, Kana, Arabic, Hebrew, Thai or
+Devanagari, and the user does not ask to write in such a language. A request's own `script_filter` wins. Measured 2026-12-13: 3 of 36
+Russian answers had foreign letters without it, 0 of 36 with it; translation into such languages and exact copies of
+such lines from a file still work. Bench of the profile: `docs/bench/2026-12-13-basalt-073.md`.
 
 ### `flash`: a MoE bigger than the GPU, on Strata
 
@@ -49,7 +60,8 @@ Strata 0.2.20 → 0.2.23 (engine 0.1.66 → 0.1.70, measured 2026-11-30, same se
 1650-1834 / 1903-1956 t/s (0.2.20 the same day: 1642 / 1934), decode 60-62.5 t/s short and 47-51 t/s deep (0.2.20:
 62-64 / 46-55, within run-to-run noise), the needle found, 8 screenshot quiz pages answered the same. The thorough
 tune said "already fastest" again; a 600 MiB reserve (738 MB free) and `STRATA_DOT_X4=0` changed nothing, so the
-profile is unchanged. Model load stays ~55 s: 40 GiB of experts read at the disk's ~0.9 GiB/s.
+profile is unchanged. Strata 0.2.30 (engine 0.1.73, Control 0.1.79, 2026-12-13) reads and answers the same (1590 / 1955,
+64 and 43-52 t/s), and its thorough tune found nothing faster. Model load stays ~55 s: 40 GiB of experts read at the disk's ~0.9 GiB/s.
 
 Vision on `flash`: Strata's elastic image encoder on the GPU (`vision: {gpu, elastic, max_tokens 4096,
 elastic_idle_s 60}` + `vram_elastic`): it starts with the first picture (3-16 s), the expert cache keeps ~0.8 GB free
@@ -298,7 +310,8 @@ the default viewer (opening through the file association adds no "Recent" item; 
 them `afk_<chat folder>_<file>`; normally deleted right after each image, left only by a crash); other chats are not
 touched. `/image-clean all` does it for every chat plus older pictures and any ComfyUI leftovers. Explorer's shared
 thumbnail cache is not touched. The session itself is deleted in the Harness session list. The agent's own `generate_image`
-is unchanged. Harness telemetry is off in the desktop profile: product analytics and product telemetry disabled,
+is unchanged. Harness telemetry is off in the desktop profile: product analytics, product telemetry and the remote settings request
+of Harness 0.3.0 (it sends the anonymous user id) disabled,
 session telemetry `DISABLED` (`FEEDBACK_ONLY` would upload the whole session after a rating or `/feedback`). A
 prompt with Cyrillic is first translated to English by the offline translator (`/translate/translatetext?from=ru&to=en`
 on 127.0.0.1; Qwen-Image follows English much better). The English text goes to `generate_image` and into the

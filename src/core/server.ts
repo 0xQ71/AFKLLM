@@ -35,6 +35,11 @@ export interface ModelProfile {
    * xhigh / high / low / off. Unset: mapReasoningEffort's Qwen3.8 table.
    */
   efforts?: Record<string, string>
+  /**
+   * The engine can hold back letters of a script the chat does not use (Basalt 0.7.2+ `script_filter`): the proxy asks
+   * for it per request when that is safe (wantsScriptFilter). Qwen4 slips a Chinese word into Russian text now and then.
+   */
+  scriptFilter?: boolean
 }
 
 const MODELS = process.env.AFK_MODELS_DIR || 'C:\\Models'
@@ -141,7 +146,12 @@ export const BUILTIN_PROFILES: Record<string, ModelProfile> = {
     basalt: {
       pack: join(MODELS, 'jesdga__Qwen4-35B-A3B-Basalt', 'Qwen4-35B-A3B-NVFP4.basalt'),
       args: {
-        kv: 'int8', 'ple-io': 'ram', vision: 'dynamic', 'max-running': '2', 'reasoning-budget-tokens': '32768',
+        // kv nvfp4 (Basalt 0.7.3 runs it on the tensor cores): the whole 512K window takes 7.1 GB at most instead of
+        // 10.6, so more experts stay in VRAM. Measured 2026-12-13 against int8 on 0.7.1 / 0.7.3: a 128K prompt read at
+        // 8494 t/s (6923 / 8106), the decode mix 172 t/s (163 / 169); code tasks 15/18 (int8 12/18), a phrase in a
+        // 382K-token prompt 4/4 (2/4). DFlash 2 stays: the fixed MTP head (Qwen's of 2026-12-07, in this pack) is ~5 %
+        // faster in chat and prose and ~10 % slower on code, the same over the mix; DMTP is 9 % slower overall.
+        kv: 'nvfp4', 'ple-io': 'ram', vision: 'dynamic', 'max-running': '2', 'reasoning-budget-tokens': '32768',
         // conversations parked in RAM (a subagent takes the other slot) and on disk: afk unloads Basalt gracefully
         // (basaltUnload) before an /image swap, a model switch or exit, and the next start restores the chat
         // (195K tokens: 3.8 s instead of a 29 s re-read; ~11 KB a token on disk)
@@ -153,6 +163,7 @@ export const BUILTIN_PROFILES: Record<string, ModelProfile> = {
     sampling: { temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0 },
     efforts: QWEN4_EFFORTS,
     effortBudgets: { low: 2048 },
+    scriptFilter: true,
   },
 }
 
@@ -210,7 +221,7 @@ export const FLASH_MIN_RAM_GB = 60
 
 /**
  * The profile used when none is named: `defaultProfile` from cli.json, else the best one this PC can run —
- * `q4-b` (Qwen4-35B-A3B on Basalt, 256K) once Basalt and its pack are there (A/B 2026-12-08: 2-4x Strata's speed,
+ * `q4-b` (Qwen4-35B-A3B on Basalt, 512K) once Basalt and its pack are there (A/B 2026-12-08: 2-4x Strata's speed,
  * code / screenshots / agent tasks as good or better than Flash-Next), then `flash` (Qwen3.8-Flash-Next on Strata,
  * 256K) with 60+ GB of RAM once Strata and its preset are set up (scripts\setup.cmd). Neither set up: `q4-b`, so the
  * first request says what to install (scripts\setup.cmd).
@@ -426,8 +437,39 @@ function bodyEffort(body: Record<string, unknown>, table?: Record<string, string
 
 /** What the proxy tells the model about itself: the profile label, e.g. "Qwen4-35B-A3B NVFP4 (Basalt) @512K". */
 export function modelIdentity(label: string): string {
-  return `[AFKLLM] The model answering in this chat is ${label}, running locally on this PC. If asked which model you are, ` +
+  return `[AFKLLM] The model answering in this chat is ${label}, running locally on this PC. If asked which model you are (по-русски: какая ты модель), ` +
     'name exactly this one; older model names elsewhere in this prompt are outdated.'
+}
+
+/** Scripts Basalt's guard watches, without Cyrillic: Hebrew, Arabic, Devanagari, Thai, Hangul, Kana, CJK. */
+const FOREIGN_SCRIPT = /[\u0590-\u06ff\u0750-\u077f\u08a0-\u08ff\u0900-\u097f\u0e00-\u0e7f\u1100-\u11ff\u3000-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\ua8e0-\ua8ff\uac00-\ud7af\uf900-\ufaff\ufb1d-\ufb4f\uff01-\uff9f\ud840-\ud87a]/
+/** a request to write in such a language; "убери китайские слова" is not one */
+const FOREIGN_LANGUAGE = /(?:на|по)[- ](?:китайск|японск|корейск|арабск|тайск)|на (?:иврит|хинди)|иероглифами|(?:in|to|into) (?:simplified |traditional )?(?:chinese|japanese|korean|arabic|hebrew|thai|hindi|mandarin|kanji)\b/i
+
+function messageText(m: Record<string, unknown>): string {
+  if (typeof m.content === 'string') return m.content
+  if (!Array.isArray(m.content)) return ''
+  return (m.content as Record<string, unknown>[]).map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n')
+}
+
+/**
+ * Whether Basalt's `script_filter: auto` is safe for this chat. The engine lets through only the scripts of the system
+ * message and of the last user turn, and in an agent's loop that turn is a tool result: after an English one it would
+ * hold back the Cyrillic of a Russian answer, and it would damage the first character of foreign text being copied from
+ * a file. So: only when the system message has Cyrillic (modelIdentity brings it), nothing the model reads holds
+ * another guarded script, and the user does not ask to write in a language that uses one. The model's own messages do not count: one
+ * slip there must not switch the filter off.
+ */
+export function wantsScriptFilter(messages: Record<string, unknown>[]): boolean {
+  let cyrillic = false
+  for (const m of messages) {
+    if (m.role === 'assistant') continue
+    const text = messageText(m)
+    if (FOREIGN_SCRIPT.test(text)) return false
+    if (m.role === 'user' && FOREIGN_LANGUAGE.test(text)) return false
+    if ((m.role === 'system' || m.role === 'developer') && /[\u0400-\u04ff]/.test(text)) cyrillic = true
+  }
+  return cyrillic
 }
 
 function mapEffortField(value: unknown, table?: Record<string, string>): { value: string; changed: boolean } | undefined {
@@ -442,7 +484,7 @@ function mapEffortField(value: unknown, table?: Record<string, string>): { value
  * harness clients send none, and llama-server's own defaults (temp 0.8, top_k 40, min_p 0.05) are worse for code.
  */
 export function rewriteChatBody(raw: Buffer, contentType?: string, sampling?: Sampling,
-  effortBudgets?: ModelProfile['effortBudgets'], efforts?: ModelProfile['efforts'], identity?: string): Buffer {
+  effortBudgets?: ModelProfile['effortBudgets'], efforts?: ModelProfile['efforts'], identity?: string, scriptFilter?: boolean): Buffer {
   if (contentType && !contentType.toLowerCase().includes('json')) return raw
   if (!raw.length) return raw
   const text = raw.toString('utf8')
@@ -480,6 +522,10 @@ export function rewriteChatBody(raw: Buffer, contentType?: string, sampling?: Sa
           if (!JSON.stringify(sys.content).includes(JSON.stringify(identity).slice(1, -1))) { sys.content.push({ type: 'text', text: identity }); changed = true }
         }
       } else { msgs.unshift({ role: 'system', content: identity }); changed = true }
+    }
+    if (scriptFilter && body.script_filter == null && wantsScriptFilter(body.messages as Record<string, unknown>[])) {
+      body.script_filter = 'auto'
+      changed = true
     }
     const effort = bodyEffort(body, efforts)
     const budget = effort === 'low' || effort === 'medium' ? effortBudgets?.[effort] : undefined
@@ -599,6 +645,8 @@ export interface LanProxyOptions {
   efforts?: () => ModelProfile['efforts']
   /** a line naming the model that answers, appended to the system message (read per request, after onChat) */
   identity?: () => string | undefined
+  /** the engine knows `script_filter` (ModelProfile.scriptFilter), read per request */
+  scriptFilter?: () => boolean | undefined
   /**
    * Called for each chat request with its `model` field once the gate is open, before the request is forwarded:
    * `afk api` loads the profile the client asked for here (the request waits). A throw answers 503.
@@ -638,7 +686,7 @@ export function startLanProxy(opts: LanProxyOptions): Promise<LanProxy> {
         await gate()
         if (opts.onChat) await opts.onChat(chatModel(body))
         const sampling = typeof opts.sampling === 'function' ? opts.sampling() : opts.sampling
-        const out = rewriteChatBody(body, req.headers['content-type'], sampling, opts.effortBudgets?.(), opts.efforts?.(), opts.identity?.())
+        const out = rewriteChatBody(body, req.headers['content-type'], sampling, opts.effortBudgets?.(), opts.efforts?.(), opts.identity?.(), opts.scriptFilter?.())
         forwardToLlama(req, res, await webpToPng(out).catch(() => out), opts.upstreamPort)
       })().catch((e) => {
         if (!res.headersSent) res.writeHead(503, { 'content-type': 'application/json' })

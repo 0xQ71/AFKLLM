@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -95,8 +96,27 @@ def flash_plan(root: Path) -> list[Item]:
     ]
 
 
-BASALT_TAG = "v0.7.1"
+BASALT_TAG = "v0.7.3"
 BASALT_DIR = Path(r"C:\Tools\basalt")  # engine (~0.3 GB unpacked); the packs go under --root
+
+
+def unzip(archive: Path, dest: Path) -> None:
+    """Extract into dest; an archive whose files all sit in one top folder (Basalt 0.7.2+) loses that folder, so
+    dest\\bin\\basalt.exe is where basalt-setup.ps1 and src/core/basalt.ts look."""
+    with zipfile.ZipFile(archive) as z:
+        tops = {n.split("/", 1)[0] for n in z.namelist()}
+        single = tops.pop() if len(tops) == 1 and all("/" in n for n in z.namelist()) else None
+        if single is None:
+            z.extractall(dest)
+            return
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            z.extractall(tmp)
+            for child in (Path(tmp) / single).iterdir():
+                target = dest / child.name
+                if child.is_dir():
+                    shutil.copytree(child, target, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(child, target)
 
 
 def basalt_plan(root: Path) -> list[Item]:
@@ -547,8 +567,7 @@ def main() -> int:
                     seven = Path(r"C:\Program Files\7-Zip\7z.exe")
                     subprocess.run([str(seven), "x", str(it.dest), f"-o{it.extract_to}", "-y", "-bso0", "-bsp1"], check=True)
                 else:
-                    with zipfile.ZipFile(it.dest) as z:
-                        z.extractall(it.extract_to)
+                    unzip(it.dest, it.extract_to)
         except Exception as e:  # keep going with the rest of the queue
             failed.append(it.label)
             view.println(f" ✗ {it.label}: {e}")

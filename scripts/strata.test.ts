@@ -50,3 +50,16 @@ test('rewriteChatBody: a profile effort table (Qwen4) keeps high, maps medium to
   const out = JSON.parse(rewriteChatBody(body, 'application/json', undefined, undefined, q4).toString())
   assert.equal(out.chat_template_kwargs.reasoning_effort, 'high')
 })
+
+test('retargetControl: a preset made with a Control that an update deleted uses the active one', async () => {
+  const { retargetControl } = await import('../src/core/strata')
+  const root = 'C:\\S\\components\\control\\0.1.79'
+  const cfg = {
+    cwd: 'C:\\S\\components\\control\\0.1.70', port: 1, nothing: null,
+    args: ['--profile', 'C:\\S\\components\\control\\0.1.70\\data\\p.bin', 'C:\\S\\components\\control\\0.1.76\\data\\p.bin'],
+    vision: { exe: 'C:\\S\\components\\engine\\0.1.70-win\\v.exe' },
+  }
+  assert.deepEqual(retargetControl(cfg, root, (d) => d.endsWith('0.1.70')), {
+    cwd: root, port: 1, nothing: null, args: ['--profile', root + '\\data\\p.bin', cfg.args[2]], vision: cfg.vision,
+  })
+})

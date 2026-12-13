@@ -67,7 +67,7 @@
               supportsDeveloperRole: false
               supportsStrictMode: false
               maxTokensField: max_tokens
-          # Qwen4-35B-A3B NVFP4 on Basalt 0.7.1 (2026-12-08): 190 t/s, 4500-7200 t/s prompt, 145 t/s at 126K, 117 at 440K; 512K window
+          # Qwen4-35B-A3B NVFP4 on Basalt 0.7.3 (2026-12-13): 125-260 t/s, 7700-8500 t/s prompt, 134 t/s at 128K; 512K window
           - id: q4-b
             name: Qwen4-35B-A3B · 512K · Basalt (q4-b)
             contextWindow: 524288
@@ -168,7 +168,7 @@
             id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
-              # Harness 0.2.3-alpha.3 offers apply_patch beside edit by default; keep the tool set of 0.2.3-alpha.2 (edit only)
+              # Harness 0.2.3-alpha.3+ offers apply_patch by default; the agent keeps the edit tool only
               applyPatch: false
           - &afk_tool_fs_search
             id: tool-fs-search
@@ -358,6 +358,9 @@
   disabled: true
 - id: preset-cordis
   disabled: true
+# DeepSeek's chat persona (Harness 0.3.0+)
+- id: preset-chat
+  disabled: true
 
 # Permissions: full access by default, like Claude Code: commands, programs and the browser run without the sandbox
 # (its Low integrity level breaks browsers, installers and many programs) and without prompts. The AFKLLM hooks guard
@@ -454,6 +457,11 @@
     enabled: false
     appVersion: !!js process.env.DSH_CLIENT_VERSION
 - id: desktop-product-telemetry
+  disabled: true
+# Harness 0.3.0+: the desktop app asks harness.deepseek.com for remote settings every 20 minutes and sends the
+# anonymous user id (and a hash of the account id) with it. Off: nothing leaves the PC. Only the desktop app has this
+# entry, so for other profiles Harness reports it as "not found"; that is fine.
+- id: remote-config
   disabled: true
 
 # Screen reading (<AFKLLM>\harness\dsh-screen-afkllm, linked): Ctrl+Alt+S anywhere (a test, a game quest) captures
