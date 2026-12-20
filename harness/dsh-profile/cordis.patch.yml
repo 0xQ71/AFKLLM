@@ -67,7 +67,7 @@
               supportsDeveloperRole: false
               supportsStrictMode: false
               maxTokensField: max_tokens
-          # Qwen4-35B-A3B NVFP4 on Basalt 0.7.3 (2026-12-13): 125-260 t/s, 7700-8500 t/s prompt, 134 t/s at 128K; 512K window
+          # Qwen4-35B-A3B NVFP4 on Basalt 0.10.0 (2026-12-20): 135-300 t/s, 7700-8600 t/s prompt, ~150 t/s at 128K; 512K window
           - id: q4-b
             name: Qwen4-35B-A3B · 512K · Basalt (q4-b)
             contextWindow: 524288
@@ -361,6 +361,10 @@
 # DeepSeek's chat persona (Harness 0.3.0+)
 - id: preset-chat
   disabled: true
+# Computer Use (Harness 0.3.0-rc.3+: screen, mouse, keyboard) off by default; scripts\computer-use.cmd on|off
+- id: ui-cua
+  config:
+    enabled: false
 
 # Permissions: full access by default, like Claude Code: commands, programs and the browser run without the sandbox
 # (its Low integrity level breaks browsers, installers and many programs) and without prompts. The AFKLLM hooks guard

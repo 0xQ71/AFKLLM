@@ -63,3 +63,13 @@ test('retargetControl: a preset made with a Control that an update deleted uses 
     cwd: root, port: 1, nothing: null, args: ['--profile', root + '\\data\\p.bin', cfg.args[2]], vision: cfg.vision,
   })
 })
+
+test('strataLowRam: the last engine start fell back to reading the experts from disk', async () => {
+  const { strataLowRam } = await import('../src/core/server')
+  const ok = '[strata] engine started: a\nstrata generate: expert arena: cudaHostRegister PORTABLE ok\n'
+  const low = '[strata] engine started: b\nstrata generate: not enough RAM for the expert arena (it needs 39.97 GiB and 35.56 GiB is available (4.41 GiB short, after waiting)): this run\n'
+  assert.equal(strataLowRam(ok), undefined)
+  assert.equal(strataLowRam(low), '39.97 35.56')
+  assert.equal(strataLowRam(low + ok), undefined, 'only the last start counts')
+  assert.equal(strataLowRam(low.split('').join('\u0000')), '39.97 35.56', 'UTF-16 log read as bytes')
+})

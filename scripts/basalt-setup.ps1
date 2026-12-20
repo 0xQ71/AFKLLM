@@ -3,8 +3,8 @@
 #   1. the Windows release and the pack (~34 GB) through scripts\stage0\download-models.py --basalt
 #      (engine in C:\Tools\basalt\<version>, the pack under the models folder);
 #   2. the junction C:\Tools\basalt\current -> that version (AFKLLM starts current\bin\basalt.exe);
-#   3. the server's Python environment: .venv on Python 3.12+ with requirements.txt;
-#   4. the CUDA 13 runtime DLLs (cudart, cuBLAS) beside basalt.exe, from NVIDIA's pip wheels (the release ships none).
+#   3. the server's Python environment: .venv on Python 3.12+ (requirements.txt up to 0.7.x; pyproject.toml from 0.8);
+#   4. the CUDA 13 DLLs beside basalt.exe from NVIDIA's pip wheels (the release ships none): cuBLAS, and cudart up to 0.7.x.
 # Needs an NVIDIA Blackwell card (RTX 50xx, compute capability 12.0) and a current driver.
 param([string]$ModelsDir = '', [switch]$Yes)
 $ErrorActionPreference = 'Stop'
@@ -16,7 +16,7 @@ $base = 'C:\Tools\basalt'
 $tag = ([regex]::Match((Get-Content (Join-Path $root 'scripts\stage0\download-models.py') -Raw), 'BASALT_TAG = "([^"]+)"')).Groups[1].Value
 $home_ = Join-Path $base $tag
 $pack = Join-Path $ModelsDir 'jesdga__Qwen4-35B-A3B-Basalt\Qwen4-35B-A3B-NVFP4.basalt'
-$CUDA_WHEELS = @('nvidia-cuda-runtime==13.5.76', 'nvidia-cublas==13.11.0.59')   # tested with Basalt v0.7.3
+$CUDA_WHEELS = @('nvidia-cuda-runtime==13.5.76', 'nvidia-cublas==13.11.0.59')   # tested with Basalt v0.7.3 and v0.10.0
 
 function Ok([string]$t) { Write-Host "  ✓ $t" -ForegroundColor Green }
 function Warn([string]$t) { Write-Host "  ! $t" -ForegroundColor Yellow }
@@ -60,18 +60,32 @@ if (-not (Test-Path $venvPy)) {
   & $py[0] @($py | Select-Object -Skip 1) -m venv (Join-Path $home_ '.venv')
   if ($LASTEXITCODE) { throw 'python -m venv не удался' }
 }
-& $venvPy -m pip install -q --disable-pip-version-check -r (Join-Path $home_ 'requirements.txt')
-if ($LASTEXITCODE) { throw 'pip install -r requirements.txt не удался' }
+# up to 0.7.x: requirements.txt; from 0.8: pyproject.toml + uv.lock (`uv sync`); without uv the pinned versions from
+# pyproject.toml go in with pip (the same pins uv.lock holds; `basalt doctor` checks them)
+$req = Join-Path $home_ 'requirements.txt'
+if (Test-Path $req) {
+  & $venvPy -m pip install -q --disable-pip-version-check -r $req
+  if ($LASTEXITCODE) { throw 'pip install -r requirements.txt не удался' }
+} elseif (Get-Command uv -ErrorAction SilentlyContinue) {
+  Push-Location $home_; try { & uv sync --frozen --python $venvPy; if ($LASTEXITCODE) { throw 'uv sync не удался' } } finally { Pop-Location }
+} else {
+  $deps = & $venvPy -c "import tomllib,sys; print('\n'.join(tomllib.load(open(sys.argv[1],'rb'))['project']['dependencies']))" (Join-Path $home_ 'pyproject.toml')
+  if ($LASTEXITCODE -or -not $deps) { throw 'не удалось прочитать pyproject.toml' }
+  & $venvPy -m pip install -q --disable-pip-version-check @($deps -split "`r?`n" | Where-Object { $_ })
+  if ($LASTEXITCODE) { throw 'pip install зависимостей Basalt не удался' }
+}
 Ok 'окружение сервера Basalt (.venv) готово'
 
-# --- 4. CUDA 13 runtime beside basalt.exe
+# --- 4. CUDA 13 DLLs beside basalt.exe: up to 0.7.x cudart + cuBLAS; from 0.8 the runtime is linked in and only cuBLAS
 $bin = Join-Path $home_ 'bin'
-if (-not (Test-Path (Join-Path $bin 'cudart64_13.dll')) -or -not (Test-Path (Join-Path $bin 'cublas64_13.dll'))) {
+$needCudart = Test-Path $req
+if (($needCudart -and -not (Test-Path (Join-Path $bin 'cudart64_13.dll'))) -or -not (Test-Path (Join-Path $bin 'cublas64_13.dll')) -or -not (Test-Path (Join-Path $bin 'cublasLt64_13.dll'))) {
   $tmp = Join-Path $env:TEMP "afk-cuda13-$PID"
   New-Item -ItemType Directory -Force $tmp | Out-Null
   try {
-    Write-Host '  скачиваю CUDA 13 runtime (cudart, cuBLAS; ~0.6 ГБ, колёса pip от NVIDIA)'
-    & $venvPy -m pip download -q --disable-pip-version-check --no-deps --only-binary=:all: --platform win_amd64 -d $tmp @CUDA_WHEELS
+    $wheels = if ($needCudart) { $CUDA_WHEELS } else { @($CUDA_WHEELS | Where-Object { $_ -like 'nvidia-cublas*' }) }
+    Write-Host '  скачиваю CUDA 13 (cuBLAS, для старых версий и cudart; ~0.6 ГБ, колёса pip от NVIDIA)'
+    & $venvPy -m pip download -q --disable-pip-version-check --no-deps --only-binary=:all: --platform win_amd64 -d $tmp @wheels
     if ($LASTEXITCODE) { throw 'pip download колёс CUDA не удался' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     foreach ($w in Get-ChildItem $tmp -Filter *.whl) {
@@ -83,10 +97,15 @@ if (-not (Test-Path (Join-Path $bin 'cudart64_13.dll')) -or -not (Test-Path (Joi
       } finally { $z.Dispose() }
     }
   } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
-  if (-not (Test-Path (Join-Path $bin 'cudart64_13.dll'))) { throw 'cudart64_13.dll не появилась в bin' }
+  if (-not (Test-Path (Join-Path $bin 'cublas64_13.dll'))) { throw 'cublas64_13.dll не появилась в bin' }
 }
-Ok 'CUDA 13 runtime рядом с basalt.exe'
+Ok 'CUDA 13 (cuBLAS) рядом с basalt.exe'
 
 # --- check: the engine starts and sees the card
 $probe = & (Join-Path $bin 'basalt.exe') --version 2>&1 | Select-Object -First 1
 Ok "basalt: $probe"
+# 0.8+: its own check of the driver, the card, cuBLAS and the Python packages
+if (-not (Test-Path $req)) {
+  & (Join-Path $bin 'basalt.exe') doctor --models-dir $ModelsDir
+  if ($LASTEXITCODE) { throw 'basalt doctor нашёл проблему (строки выше)' }
+}

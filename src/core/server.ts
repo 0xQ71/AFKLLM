@@ -5,7 +5,7 @@
 //     "profiles": { "mine": { "model": "D:\\x.gguf", "ctx": 65536, "args": { "n-gpu-layers": "99" } } } }
 import { createHash } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { homedir, networkInterfaces, totalmem } from 'node:os'
 import { join } from 'node:path'
@@ -97,7 +97,12 @@ export const BUILTIN_PROFILES: Record<string, ModelProfile> = {
         // Strata 0.2.23 (engine 0.1.70, 2026-11-30, same settings; its thorough tune: "already fastest"): 1650-1834 /
         // 1903-1956, decode 60-62.5 short and 47-51 deep, 8 screenshot quiz pages answered the same as on 0.2.20.
         // Tried and dropped: reserve 600 (5143 slots, 738 MB free: no faster), STRATA_DOT_X4=0 (#7075: no change).
-        env: { STRATA_NV_CHUNK: '16' },
+        // Strata 0.2.35 (engine 0.1.84, 2026-12-20): with ~46 GB of the model in RAM a 64 GB PC has ~4 GB left, and
+        // the engine keeps a 3072 MiB RAM reserve when it sizes prompt chunks: 8192-token chunks, a 47K prompt read
+        // at 1333-1397 t/s and no room to park the conversation (the same prompt re-read). A 2048 MiB reserve gives
+        // 16384-token chunks again: 2035 t/s, the repeated 47K prompt answered from the cache in 1.7 s. Decode the
+        // same (45-68 t/s). Engine 0.1.73 behaves the same in that RAM; 0.1.84 decodes ~10 % faster.
+        env: { STRATA_NV_CHUNK: '16', STRATA_PREFILL_RAM_RESERVE_MIB: '2048' },
         // GPU swap for images (swap.ts): the conversation goes to a file and comes back instead of being re-read
         slot_save_path: join(MODELS, '_kv'),
         // a ceiling against runaway thinking, twice the 27B's: the model card puts no limit on thinking and says a
@@ -151,6 +156,10 @@ export const BUILTIN_PROFILES: Record<string, ModelProfile> = {
         // 8494 t/s (6923 / 8106), the decode mix 172 t/s (163 / 169); code tasks 15/18 (int8 12/18), a phrase in a
         // 382K-token prompt 4/4 (2/4). DFlash 2 stays: the fixed MTP head (Qwen's of 2026-12-07, in this pack) is ~5 %
         // faster in chat and prose and ~10 % slower on code, the same over the mix; DMTP is 9 % slower overall.
+        // Basalt 0.10.0 (2026-12-20, same flags): the decode mix 191-192 t/s against 161 on 0.7.3 the same evening
+        // (chat 139 / 121, code 270 / 217, agent 218 / 173), a 128K prompt 7672-8611 t/s (6835), 8/8 facts at 118K,
+        // 213K and 383K, code tasks 11/12. Tried: --spec 12 (DFlash 2 keeps its 8-token window: 196, noise) and
+        // --drafter mtp (192.8, but agent 203 and 128K decode 123-130 against 156): DFlash 2 stays.
         kv: 'nvfp4', 'ple-io': 'ram', vision: 'dynamic', 'max-running': '2', 'reasoning-budget-tokens': '32768',
         // conversations parked in RAM (a subagent takes the other slot) and on disk: afk unloads Basalt gracefully
         // (basaltUnload) before an /image swap, a model switch or exit, and the next start restores the chat
@@ -335,6 +344,30 @@ export interface RunningServer {
  * the proxy may crash or restart, the model and its KV cache stay). Its output goes straight to the log file, so
  * nothing breaks when the parent is gone; whoever owns the port stops it (`afk llama` on exit: killListener).
  */
+/**
+ * Strata loads the experts into RAM only when that much is free; else it reads them from the model file on every token
+ * (2026-12-20: 11-18 t/s and a 300 t/s prompt instead of ~60 and ~2000). Windows can hold 10-15 GB of recently read
+ * files in its own working set, which only a reboot or an admin tool gives back, so after a long session this can
+ * happen with nothing else running. Say so in the model window (afk-llama.ps1) instead of running slow without a word.
+ */
+export function strataLowRam(engineLog: string): string | undefined {
+  const text = engineLog.replace(/\u0000/g, '')
+  const last = text.lastIndexOf('engine started')
+  const run = last >= 0 ? text.slice(last) : text
+  const m = /not enough RAM for the expert arena \(it needs ([\d.]+) GiB and ([\d.]+) GiB is available/.exec(run)
+  return m ? `${m[1]} ${m[2]}` : undefined
+}
+
+function warnStrataLowRam(engineLog: string, serverLog: string): void {
+  try {
+    const low = strataLowRam(readFileSync(engineLog, 'latin1'))
+    if (!low) return
+    appendFileSync(serverLog, `[afk] low-ram ${low}\n`)
+    console.error(`[afk] Strata: not enough free RAM for the experts (needs/available GiB: ${low}); they are read from disk, ` +
+      'answers are several times slower. Close big programs or restart Windows, then reload the model.')
+  } catch { /* no engine log: nothing to say */ }
+}
+
 export async function ensureServer(profile: ModelProfile, cfg: CliConfig, opts: {
   port?: number; ctx?: number; host?: string; onProgress?: (msg: string) => void; signal?: AbortSignal; detached?: boolean
 } = {}): Promise<RunningServer> {
@@ -406,7 +439,10 @@ export async function ensureServer(profile: ModelProfile, cfg: CliConfig, opts: 
   while (Date.now() - t0 < 600_000) {
     if (opts.signal?.aborted) { stop(); throw new Error('aborted') }
     if (exited !== undefined) throw new Error(`${name} exited with code ${exited} while loading; see ${logPath}`)
-    if (await health(url)) return { url, reused: false, logPath, stop, waitExit }
+    if (await health(url)) {
+      if (profile.strata) warnStrataLowRam(join(logDir, `strata-engine-${port}.log`), logPath)
+      return { url, reused: false, logPath, stop, waitExit }
+    }
     opts.onProgress?.(`loading ${profile.label} · ${Math.round((Date.now() - t0) / 1000)}s`)
     await new Promise((r) => setTimeout(r, 1000))
   }

@@ -115,6 +115,10 @@ while (Alive) {
         Say ("  контекст: {0} / {1} ток{2}" -f (N $used), (N $ctxMax), $pct) 'DarkGray'
       } catch {}
     }
+    elseif ($l -match '^\[afk\] low-ram ([\d.]+) ([\d.]+)') {
+      Say ('  мало свободной ОЗУ: экспертам нужно {0} ГБ, свободно {1} ГБ. Strata читает их с диска, ответы в разы медленнее.' -f $Matches[1], $Matches[2]) 'Yellow'
+      Say '  Закройте большие программы или перезагрузите Windows (она держит недавно прочитанные файлы в памяти), затем перезапустите модель.' 'Yellow'
+    }
     elseif ($l -match '^\[strata\] thinking budget reached') { Say '  размышление упёрлось в бюджет, модель переходит к ответу' 'Yellow' }
     # ---- Basalt (profiles *-b): "[server] ..." lines ----
     elseif ($l -match '^\[server\] loading (model weights|the n-gram table)\D+?([\d.]+)/([\d.]+) GiB') {

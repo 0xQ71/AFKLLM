@@ -21,7 +21,7 @@ RTX 5060 Ti 16 GB, files under `C:\Models`):
 
 | profile | model | ctx | notes (stage 0, thinking on) |
 |---|---|---|---|
-| `q4-b` (default on RTX 50xx + 64 GB RAM) | Qwen4-35B-A3B NVFP4 (MoE, Basalt pack 34.4 GB, DFlash 2 drafter) on Basalt 0.7.3 | **512K** | KV nvfp4; 125–260 t/s decode (~134 at 128K deep), 7700–8500 t/s prefill; code 23/24, screenshots 25/25, Harness agent 15/15 and 8/8; 8/8 facts at 383K |
+| `q4-b` (default on RTX 50xx + 64 GB RAM) | Qwen4-35B-A3B NVFP4 (MoE, Basalt pack 34.4 GB, DFlash 2 drafter) on Basalt 0.10.0 | **512K** | KV nvfp4; 135–300 t/s decode (~150 at 128K deep), 7700–8600 t/s prefill; code 23/24, screenshots 25/25, Harness agent 15/15 and 8/8; 8/8 facts at 383K |
 | `flash` (default with 64 GB RAM, no RTX 50xx) | Qwen3.8-Flash-Next IQ3_XXS (MoE, 47 GB of weights) on Strata | 256K (native) | **64 GB RAM**: 55–85 t/s (~60 at 200K deep), 750–1850 t/s prefill (llama.cpp b12063 on the same files: 18.5 / 300); needle 3/3 at 200K; Harness e2e: module + 18 tests in 94 s, a 12-file package + 23 tests + commit in 433 s |
 
 ### `q4-b`: the script filter
@@ -62,6 +62,13 @@ Strata 0.2.20 → 0.2.23 (engine 0.1.66 → 0.1.70, measured 2026-11-30, same se
 tune said "already fastest" again; a 600 MiB reserve (738 MB free) and `STRATA_DOT_X4=0` changed nothing, so the
 profile is unchanged. Strata 0.2.30 (engine 0.1.73, Control 0.1.79, 2026-12-13) reads and answers the same (1590 / 1955,
 64 and 43-52 t/s), and its thorough tune found nothing faster. Model load stays ~55 s: 40 GiB of experts read at the disk's ~0.9 GiB/s.
+Strata 0.2.35 (engine 0.1.84, Control 0.1.87, 2026-12-20) decodes ~10 % faster (61 against 55 t/s on the same five
+requests), but with ~46 GB of the model in RAM a 64 GB PC has ~4 GB left, and the engine's 3072 MiB RAM reserve kept
+prompt chunks at 8192 and left no room to park the conversation: a 47K prompt read at 1333-1397 t/s and was read again
+on the next turn. `STRATA_PREFILL_RAM_RESERVE_MIB=2048` (set by the profile) brings back 16384-token chunks: 2035 t/s,
+and the repeated prompt is answered from the cache in 1.7 s. Engine 0.1.73 needs the same RAM. The model can live on
+another disk (`cli.json` `profiles.flash.model` + `AFK_MODELS_DIR` for `strata-setup.cmd`): from a SATA SSD (870 EVO)
+it loads in 125-160 s and answers as fast as from NVMe.
 
 Vision on `flash`: Strata's elastic image encoder on the GPU (`vision: {gpu, elastic, max_tokens 4096,
 elastic_idle_s 60}` + `vram_elastic`): it starts with the first picture (3-16 s), the expert cache keeps ~0.8 GB free

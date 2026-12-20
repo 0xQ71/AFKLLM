@@ -96,7 +96,7 @@ def flash_plan(root: Path) -> list[Item]:
     ]
 
 
-BASALT_TAG = "v0.7.3"
+BASALT_TAG = "v0.10.0"
 BASALT_DIR = Path(r"C:\Tools\basalt")  # engine (~0.3 GB unpacked); the packs go under --root
 
 
