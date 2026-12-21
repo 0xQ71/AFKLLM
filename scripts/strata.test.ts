@@ -73,3 +73,11 @@ test('strataLowRam: the last engine start fell back to reading the experts from 
   assert.equal(strataLowRam(low + ok), undefined, 'only the last start counts')
   assert.equal(strataLowRam(low.split('').join('\u0000')), '39.97 35.56', 'UTF-16 log read as bytes')
 })
+
+test('wantsScriptFilter: the Harness sandbox hint does not switch it off, real foreign text does', async () => {
+  const { wantsScriptFilter } = await import('../src/core/server')
+  const chat = (tool: string) => [{ role: 'system', content: 'по-русски' }, { role: 'user', content: 'запусти' }, { role: 'tool', content: tool }]
+  assert.equal(wantsScriptFilter(chat('ask them to switch to **full access** (Chinese UI: 完全权限) temporarily')), true)
+  assert.equal(wantsScriptFilter(chat('title = "完全权限"')), false)
+  assert.equal(wantsScriptFilter(chat('(Chinese UI: 完全权限) and 你好')), false)
+})

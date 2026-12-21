@@ -130,7 +130,7 @@ export async function callHarnessTool(name: string, args: Record<string, unknown
   const log = o.log ?? (() => {})
   if (name === 'generate_image') {
     if (!o.generateImage) return errorResult('Image generation is not available: ComfyUI / Qwen-Image are not installed, or afk does not manage this model.')
-    const file = String(args.file_path ?? '')
+    const file = String(args.file_path || `image-${Date.now()}.png`) // no name: never overwrite the last one
     const cwd = file && isAbsolute(file) ? homedir() : DEFAULT_IMAGE_DIR
     const planned = await IMAGE_TOOLS[0].plan(args, toolContext(cwd, o, signal))
     if (!('execute' in planned)) return toMcp(planned)

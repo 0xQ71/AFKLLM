@@ -1,12 +1,11 @@
 ﻿# Computer Use in DeepSeek Harness (0.3.0-rc.3+): the agent sees the screen and works the mouse and the keyboard in any
-# program. Off by default in AFKLLM. Its tool (cua_run_code) lives in Harness's own agent mode "ptc", where the model
-# calls every tool through TypeScript programs; AFKLLM's own mode keeps plain tool calls, so switching this on adds
-# the mode "ptc" to the mode picker next to AFKLLM instead of changing AFKLLM.
-#   scripts\computer-use.cmd on       switch on  (Harness plugin ui-cua + the mode "ptc")
+# program. Off by default in AFKLLM. With the plugin on, its tools are in the usual AFKLLM mode (checked live on
+# 2026-12-21, +4.4K prompt tokens a chat); Harness asks before the model may control each program.
+#   scripts\computer-use.cmd on       switch on  (Harness plugin ui-cua)
 #   scripts\computer-use.cmd off      switch off (the default)
 #   scripts\computer-use.cmd          show the state
 # Harness reads its profile at start: restart it afterwards (the script offers to). The same switch is in Harness:
-# Plugins -> Built-in plugin settings -> Computer use (that one does not show the mode "ptc").
+# Plugins -> Built-in plugin settings -> Computer use.
 param([ValidateSet('on', 'off', 'status', '')][string]$State = '', [switch]$NoRestart)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -14,12 +13,10 @@ $begin = '# >>> AFKLLM computer-use (scripts\computer-use.cmd) >>>'
 $end = '# <<< AFKLLM computer-use <<<'
 $block = @"
 $begin
-# Computer Use is on: Harness plugin ui-cua (screen, mouse, keyboard) and its agent mode "ptc" in the mode picker.
+# Computer Use is on: Harness plugin ui-cua (screen, mouse, keyboard).
 - id: ui-cua
   config:
     enabled: true
-- id: preset-ptc
-  disabled: false
 $end
 "@
 $patches = @('desktop', 'web') | ForEach-Object { Join-Path $env:USERPROFILE ".dsh\profiles\$_\cordis.patch.yml" } | Where-Object { Test-Path $_ }
@@ -38,7 +35,7 @@ function Remove-Managed([string]$text) {
 
 if (-not $State -or $State -eq 'status') {
   $on = Get-Managed ([IO.File]::ReadAllText($patches[0]))
-  Write-Host ('Computer Use: ' + $(if ($on) { 'включён (режим «ptc» в Harness)' } else { 'выключен' }))
+  Write-Host ('Computer Use: ' + $(if ($on) { 'включён' } else { 'выключен' }))
   Write-Host 'Включить: scripts\computer-use.cmd on   Выключить: scripts\computer-use.cmd off'
   exit 0
 }
@@ -57,7 +54,7 @@ foreach ($p in $patches) {
     [IO.File]::WriteAllText($p, $new, $utf8)
   }
 }
-Write-Host ('Computer Use ' + $(if ($State -eq 'on') { 'включён: в Harness появится режим «ptc» (управление экраном, мышью и клавиатурой).' } else { 'выключен.' }))
+Write-Host ('Computer Use ' + $(if ($State -eq 'on') { 'включён: модель в обычном режиме AFKLLM сможет управлять экраном, мышью и клавиатурой. На каждую программу Harness спросит разрешение.' } else { 'выключен.' }))
 
 $running = Get-Process | Where-Object { $_.Path -like '*\DeepSeek Harness\DeepSeek Harness.exe' }
 if (-not $running) { Write-Host 'Harness не запущен: изменение подействует при следующем запуске.'; exit 0 }

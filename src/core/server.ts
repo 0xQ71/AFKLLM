@@ -364,7 +364,7 @@ function warnStrataLowRam(engineLog: string, serverLog: string): void {
     if (!low) return
     appendFileSync(serverLog, `[afk] low-ram ${low}\n`)
     console.error(`[afk] Strata: not enough free RAM for the experts (needs/available GiB: ${low}); they are read from disk, ` +
-      'answers are several times slower. Close big programs or restart Windows, then reload the model.')
+      'answers are several times slower. Close other programs (torrents, copying) or restart Windows, then reload the model.')
   } catch { /* no engine log: nothing to say */ }
 }
 
@@ -482,6 +482,9 @@ const FOREIGN_SCRIPT = /[\u0590-\u06ff\u0750-\u077f\u08a0-\u08ff\u0900-\u097f\u0
 /** a request to write in such a language; "убери китайские слова" is not one */
 const FOREIGN_LANGUAGE = /(?:на|по)[- ](?:китайск|японск|корейск|арабск|тайск)|на (?:иврит|хинди)|иероглифами|(?:in|to|into) (?:simplified |traditional )?(?:chinese|japanese|korean|arabic|hebrew|thai|hindi|mandarin|kanji)\b/i
 
+/** Harness' own hint in a sandbox error names a menu item in Chinese too: not text the chat works with. */
+const HARNESS_UI_HINT = /\(Chinese UI: [^)\n]{1,40}\)/g
+
 function messageText(m: Record<string, unknown>): string {
   if (typeof m.content === 'string') return m.content
   if (!Array.isArray(m.content)) return ''
@@ -500,7 +503,7 @@ export function wantsScriptFilter(messages: Record<string, unknown>[]): boolean 
   let cyrillic = false
   for (const m of messages) {
     if (m.role === 'assistant') continue
-    const text = messageText(m)
+    const text = messageText(m).replace(HARNESS_UI_HINT, '')
     if (FOREIGN_SCRIPT.test(text)) return false
     if (m.role === 'user' && FOREIGN_LANGUAGE.test(text)) return false
     if ((m.role === 'system' || m.role === 'developer') && /[\u0400-\u04ff]/.test(text)) cyrillic = true
